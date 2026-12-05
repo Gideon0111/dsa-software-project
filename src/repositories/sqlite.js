@@ -2,11 +2,8 @@ import { DomainError, ErrorCode } from "../domain/errors.js";
 import { EventStatus } from "../domain/inventory.js";
 import { BookingState } from "../domain/bookingStateMachine.js";
 import { newId, normalizeReference } from "../domain/ids.js";
-import {
-  openDatabase,
-  applySchema,
-  DEFAULT_DB_PATH,
-} from "../db/connection.js";
+import { openDatabase, applySchema, applyMigrations, DEFAULT_DB_PATH, } from "../db/connection.js";
+
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +12,14 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const schemaSql = fs.readFileSync(path.join(__dirname, "..", "db", "schema.sql"), "utf8");
 
 const orNull = (value) => (value === undefined ? null : value);
+
+// Hold time for pending bookings before they expire and release seats.
+const HOLD_MINUTES = 10;
+const HOLD_MS = HOLD_MINUTES * 60 * 1000;
+
+function computeExpiresAt(createdAt) {
+  return new Date(createdAt).getTime() + HOLD_MS;
+}
 
 function notFound(kind, id) {
   throw new DomainError(ErrorCode.NOT_FOUND, `${kind} not found: ${id}`, { [kind]: id });
@@ -58,6 +63,7 @@ function bookingRowToBooking(row) {
     userId: row.user_id,
     createdAt: row.created_at,
     cancelledAt: row.cancelled_at,
+    expiresAt: computeExpiresAt(row.created_at),
   };
 }
 
@@ -74,10 +80,11 @@ export function createSqliteRepository(dbPath) {
   const target = dbPath || DEFAULT_DB_PATH;
   const db = openDatabase(target);
   applySchema(db, schemaSql);
+  applyMigrations(db);
 
   // ── Prepared statements (parameterised, never string-concatenated) ──
   const stmtCreateEvent = db.prepare(
-    "INSERT INTO events(id, title, city, venue, starts_at, status, tier_ids) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    "INSERT INTO events(id, title, city, venue, starts_at, status, organizer_id, tier_ids) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
   );
   const stmtGetEvent = db.prepare("SELECT * FROM events WHERE id = ?");
   const stmtUpdateEvent = db.prepare(
@@ -88,8 +95,7 @@ export function createSqliteRepository(dbPath) {
     "INSERT INTO ticket_tiers(id, event_id, name, price_cents, capacity, sold) VALUES (?, ?, ?, ?, ?, 0)"
   );
   const stmtGetTier = db.prepare("SELECT * FROM ticket_tiers WHERE id = ?");
-  // CHANGED: also updates `sold`. Before, cancelBooking() asked for { sold } but this
-  // statement ignored it, so cancelled seats were never released.
+
   const stmtUpdateTier = db.prepare(
     "UPDATE ticket_tiers SET name = COALESCE(?, name), price_cents = COALESCE(?, price_cents), capacity = COALESCE(?, capacity), sold = COALESCE(?, sold) WHERE id = ?"
   );
@@ -109,7 +115,7 @@ export function createSqliteRepository(dbPath) {
     "UPDATE events SET tier_ids = json_insert(tier_ids, '$[#]', ?) WHERE id = ?"
   );
   const stmtCreateUser = db.prepare(
-    "INSERT INTO users(id, email, password_hash, role) VALUES (?, ?, ?, ?)"
+    "INSERT INTO users(id, email, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?)"
   );
   const stmtGetUserByEmail = db.prepare(
     "SELECT * FROM users WHERE email = ?"
@@ -131,6 +137,7 @@ export function createSqliteRepository(dbPath) {
       venue,
       startsAt,
       EventStatus.DRAFT,
+      orNull(organizerId),
       "[]"
     );
     return eventRowToEvent(stmtGetEvent.get(id));
@@ -153,11 +160,30 @@ export function createSqliteRepository(dbPath) {
     return eventRowToEvent(stmtGetEvent.get(id));
   }
 
-  async function listEvents({ publishedOnly = true } = {}) {
-    const rows = stmtListEvents.all();
+  async function listEvents({ publishedOnly = true, organizerId } = {}) {
+    let sql = "SELECT * FROM events";
+    const params = [];
+    const conditions = [];
+
+    if (organizerId) {
+      conditions.push("organizer_id = ?");
+      params.push(organizerId);
+    }
+
+    if (publishedOnly) {
+      conditions.push("status = ?");
+      params.push(EventStatus.PUBLISHED);
+    }
+
+    if (conditions.length > 0) {
+      sql += " WHERE " + conditions.join(" AND ");
+    }
+
+    sql += " ORDER BY starts_at ASC";
+
+    const rows = db.prepare(sql).all(...params);
     const summaries = [];
     for (const row of rows) {
-      if (publishedOnly && row.status !== EventStatus.PUBLISHED) continue;
       const event = eventRowToEvent(row);
       let minPriceCents = null;
       let seatsAvailable = 0;
@@ -180,6 +206,7 @@ export function createSqliteRepository(dbPath) {
         minPriceCents,
         seatsAvailable,
         tierCount: event.tierIds.length,
+        organizerId: event.organizerId,
       });
     }
     return summaries;
@@ -302,7 +329,8 @@ export function createSqliteRepository(dbPath) {
       );
     }
     const id = newId();
-    stmtCreateUser.run(id, email, passwordHash, role);
+    const createdAt = new Date().toISOString();
+    stmtCreateUser.run(id, email, passwordHash, role, createdAt);
     return userRowToUser(stmtGetUserById.get(id));
   }
 
@@ -316,6 +344,67 @@ export function createSqliteRepository(dbPath) {
     const row = stmtGetUserById.get(id);
     if (!row) return null;
     return userRowToUser(row);
+  }
+
+  async function listBookingsByUser(userId) {
+    const rows = db.prepare(
+      "SELECT b.*, e.title AS event_title, e.city AS event_city, e.venue AS event_venue, e.starts_at AS event_starts_at, e.status AS event_status " +
+      "FROM bookings b " +
+      "JOIN events e ON b.event_id = e.id " +
+      "WHERE b.user_id = ? " +
+      "ORDER BY b.created_at DESC"
+    ).all(userId);
+    return rows.map((row) => ({
+      id: row.id,
+      reference: row.reference,
+      eventId: row.event_id,
+      tierId: row.tier_id,
+      customerName: row.customer_name,
+      quantity: row.quantity,
+      totalCents: row.total_cents,
+      status: row.status,
+      userId: row.user_id,
+      createdAt: row.created_at,
+      cancelledAt: row.cancelled_at,
+      expiresAt: computeExpiresAt(row.created_at),
+      eventTitle: row.event_title,
+      eventCity: row.event_city,
+      eventVenue: row.event_venue,
+      eventStartsAt: row.event_starts_at,
+      eventStatus: row.event_status,
+    }));
+  }
+
+  async function listAllBookings() {
+    const rows = db.prepare(
+      "SELECT b.*, u.email AS user_email, u.role AS user_role, " +
+      "e.title AS event_title, e.city AS event_city, e.venue AS event_venue, e.starts_at AS event_starts_at, e.status AS event_status " +
+      "FROM bookings b " +
+      "JOIN users u ON b.user_id = u.id " +
+      "JOIN events e ON b.event_id = e.id " +
+      "ORDER BY b.created_at DESC"
+    ).all();
+    return rows.map((row) => ({
+      id: row.id,
+      reference: row.reference,
+      eventId: row.event_id,
+      tierId: row.tier_id,
+      customerName: row.customer_name,
+      quantity: row.quantity,
+      totalCents: row.total_cents,
+      status: row.status,
+      userId: row.user_id,
+      userEmail: row.user_email,
+      userRole: row.user_role,
+      createdAt: row.created_at,
+      cancelledAt: row.cancelled_at,
+      expiresAt: computeExpiresAt(row.created_at),
+      eventTitle: row.event_title,
+      eventCity: row.event_city,
+      eventVenue: row.event_venue,
+      eventStartsAt: row.event_starts_at,
+      eventStatus: row.event_status,
+    }));
   }
 
   async function peekWaitlist(tierId) {
@@ -337,6 +426,8 @@ export function createSqliteRepository(dbPath) {
     createBooking,
     getBooking,
     updateBooking,
+    listBookingsByUser,
+    listAllBookings,
     createUser,
     getUserByEmail,
     getUserById,

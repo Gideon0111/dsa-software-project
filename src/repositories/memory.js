@@ -12,7 +12,7 @@ export function createMemoryRepository() {
   const tiers = new Map();
   const bookings = new Map();
 
-  async function createEvent({ title, city, venue, startsAt }) {
+  async function createEvent({ title, city, venue, startsAt, organizerId }) {
     const id = newId();
     const event = {
       id,
@@ -20,6 +20,7 @@ export function createMemoryRepository() {
       city,
       venue,
       startsAt,
+      organizerId,
       status: EventStatus.DRAFT,
       tierIds: [],
     };
@@ -40,10 +41,11 @@ export function createMemoryRepository() {
     return { ...event };
   }
 
-  async function listEvents({ publishedOnly = true } = {}) {
+  async function listEvents({ publishedOnly = true, organizerId } = {}) {
     const summaries = [];
     for (const event of events.values()) {
       if (publishedOnly && event.status !== EventStatus.PUBLISHED) continue;
+      if (organizerId && event.organizerId !== organizerId) continue;
       let minPriceCents = null;
       let seatsAvailable = 0;
       for (const tierId of event.tierIds) {
@@ -131,6 +133,7 @@ export function createMemoryRepository() {
       userId,
       createdAt: new Date().toISOString(),
       cancelledAt: null,
+      expiresAt: new Date().toISOString(),  // 10-minute hold from creation
     };
     bookings.set(normalizedRef, booking);
 
@@ -158,6 +161,16 @@ export function createMemoryRepository() {
     return tier.waitlist.entries[0];
   }
 
+  async function listBookingsByUser(userId) {
+    const summaries = [];
+    for (const booking of bookings.values()) {
+      if (booking.userId === userId) {
+        summaries.push({ ...booking });
+      }
+    }
+    return summaries;
+  }
+
   return Object.freeze({
     createEvent,
     getEvent,
@@ -171,5 +184,6 @@ export function createMemoryRepository() {
     getBooking,
     updateBooking,
     peekWaitlist,
+    listBookingsByUser,
   });
 }

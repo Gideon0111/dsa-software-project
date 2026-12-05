@@ -1,14 +1,16 @@
 # API Examples
 
 All examples assume the server is running on `http://localhost:3000`.
-Replace `USER_ID` with any string — it stands in for authentication until Build 7.
+The backend requires bearer-token authentication. All requests must include
+`Authorization: Bearer <token>`. The token is obtained by calling `POST /api/auth/login`
+or `POST /api/auth/signup`.
 
 ## 1. Create an event (organizer)
 
 ```bash
 curl -X POST http://localhost:3000/api/events \
   -H "Content-Type: application/json" \
-  -H "x-user-id: USER_ID" \
+  -H "Authorization: Bearer TOKEN" \
   -d '{"title":"Harbour Rock Night","city":"Lagos","venue":"Harbour Hall","startsAt":"2027-03-20T19:00:00Z"}'
 ```
 
@@ -17,7 +19,7 @@ curl -X POST http://localhost:3000/api/events \
 ```bash
 curl -X POST http://localhost:3000/api/events/EVENT_ID/tiers \
   -H "Content-Type: application/json" \
-  -H "x-user-id: USER_ID" \
+  -H "Authorization: Bearer TOKEN" \
   -d '{"name":"General","priceCents":500000,"capacity":5}'
 ```
 
@@ -25,14 +27,14 @@ curl -X POST http://localhost:3000/api/events/EVENT_ID/tiers \
 
 ```bash
 curl -X POST http://localhost:3000/api/events/EVENT_ID/publish \
-  -H "x-user-id: USER_ID"
+  -H "Authorization: Bearer TOKEN"
 ```
 
 ## 4. Unpublish the event
 
 ```bash
 curl -X POST http://localhost:3000/api/events/EVENT_ID/unpublish \
-  -H "x-user-id: USER_ID"
+  -H "Authorization: Bearer TOKEN"
 ```
 
 ## 5. Search, filter and sort events
@@ -59,7 +61,7 @@ curl "http://localhost:3000/api/events?onlyAvailable=true"
 ```bash
 curl -X POST http://localhost:3000/api/bookings \
   -H "Content-Type: application/json" \
-  -H "x-user-id: USER_ID" \
+  -H "Authorization: Bearer TOKEN" \
   -d '{"tierId":"TIER_ID","quantity":2,"customerName":"Alice"}'
 ```
 
@@ -71,13 +73,13 @@ The response includes a `reference` (e.g. `K7QM-3XPD`) — use it for pay and ca
 # Successful payment
 curl -X POST http://localhost:3000/api/bookings/REFERENCE/pay \
   -H "Content-Type: application/json" \
-  -H "x-user-id: USER_ID" \
+  -H "Authorization: Bearer TOKEN" \
   -d '{}'
 
 # Simulate a declined card (booking stays pending)
 curl -X POST http://localhost:3000/api/bookings/REFERENCE/pay \
   -H "Content-Type: application/json" \
-  -H "x-user-id: USER_ID" \
+  -H "Authorization: Bearer TOKEN" \
   -d '{"shouldDecline":true}'
 ```
 
@@ -85,7 +87,7 @@ curl -X POST http://localhost:3000/api/bookings/REFERENCE/pay \
 
 ```bash
 curl -X POST http://localhost:3000/api/bookings/REFERENCE/cancel \
-  -H "x-user-id: USER_ID"
+  -H "Authorization: Bearer TOKEN"
 ```
 
 ## Error shape
@@ -105,3 +107,5 @@ Every error returns the same JSON shape, with an HTTP status mapped from the err
 | INVALID_STATE | 409 | Action not allowed in current state (e.g. publish without tiers) |
 | INVALID_TRANSITION | 409 | Booking state move not allowed (e.g. pay a cancelled booking, or act on someone else's booking) |
 | PAYMENT_DECLINED | 402 | Mock card was declined; booking stays pending |
+| UNAUTHENTICATED | 401 | Missing, invalid, expired or wrong-role token |
+| FORBIDDEN | 403 | Role-based access denied (e.g. attendee creating an event) |

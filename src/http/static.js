@@ -1,4 +1,5 @@
 import { createReadStream } from "node:fs";
+
 import { realpath, stat } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import path from "node:path";
@@ -68,11 +69,18 @@ export function createStaticServer(publicDir) {
     }
     if (!info.isFile()) throw missing();
 
-    res.writeHead(200, {
-      "Content-Type": MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream",
-      "Content-Length": info.size,
+    const ext = path.extname(file).toLowerCase();
+    const headers = {
+      "Content-Type": MIME[ext] ?? "application/octet-stream",
+      "Content-Length": String(info.size),
       "X-Content-Type-Options": "nosniff",
-    });
+    };
+    // Cache immutable assets (JS, CSS, images, fonts) aggressively.
+    // HTML is not cached so client-side routing always gets a fresh shell.
+    if (ext !== ".html") {
+      headers["Cache-Control"] = "public, max-age=31536000, immutable";
+    }
+    res.writeHead(200, headers);
     if (req.method === "HEAD") {
       res.end();
       return;

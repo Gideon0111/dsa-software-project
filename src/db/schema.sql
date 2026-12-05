@@ -7,18 +7,20 @@ CREATE TABLE IF NOT EXISTS users (
   id            TEXT PRIMARY KEY,
   email         TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
-  role          TEXT NOT NULL CHECK (role IN ('organizer', 'attendee', 'staff'))
+  role          TEXT NOT NULL CHECK (role IN ('organizer', 'attendee', 'staff')),
+  created_at    TEXT NOT NULL
 );
 
 -- ── Events ──
 CREATE TABLE IF NOT EXISTS events (
-  id          TEXT PRIMARY KEY,
-  title       TEXT NOT NULL,
-  city        TEXT NOT NULL,
-  venue       TEXT NOT NULL,
-  starts_at   TEXT NOT NULL,  
-  status      TEXT NOT NULL CHECK (status IN ('DRAFT', 'PUBLISHED')),
-  tier_ids    TEXT NOT NULL DEFAULT '[]'  -- JSON array of tier ids (mirrors memory.js tierIds)
+  id            TEXT PRIMARY KEY,
+  title         TEXT NOT NULL,
+  city          TEXT NOT NULL,
+  venue         TEXT NOT NULL,
+  starts_at     TEXT NOT NULL,
+  status        TEXT NOT NULL CHECK (status IN ('DRAFT', 'PUBLISHED')),
+  organizer_id  TEXT REFERENCES users(id),
+  tier_ids      TEXT NOT NULL DEFAULT '[]'  -- JSON array of tier ids (mirrors memory.js tierIds)
 );
 
 -- ── Ticket Tiers ──
@@ -38,7 +40,7 @@ CREATE TABLE IF NOT EXISTS bookings (
   reference    TEXT NOT NULL UNIQUE,
   event_id     TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
   tier_id      TEXT NOT NULL REFERENCES ticket_tiers(id) ON DELETE CASCADE,
-  user_id      TEXT,                                   -- Build 7: ownership; nullable until FK to users
+  user_id      TEXT REFERENCES users(id),              -- Build 7: ownership; nullable until FK to users
   customer_name TEXT NOT NULL,
   quantity     INTEGER NOT NULL CHECK (quantity >= 1 AND quantity <= 10),
   total_cents  INTEGER NOT NULL CHECK (total_cents >= 0),

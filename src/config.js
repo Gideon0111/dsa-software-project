@@ -16,7 +16,7 @@ export function parsePort(value) {
 export function loadConfig(env = process.env) {
   return Object.freeze({
     port: parsePort(env.PORT),
-    publicDir: path.resolve(import.meta.dirname, "..", "public"),
+    publicDir: path.resolve(import.meta.dirname, "..", "client", "dist"),
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
   });
 }

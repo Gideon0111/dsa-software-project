@@ -1,7 +1,11 @@
 import http from "node:http";
+
 import { createRouter } from "./router.js";
-import { createStaticServer } from "./static.js";
-import { badRequestUrl, badJson, notFound, methodNotAllowed, payloadTooLarge, toErrorResponse } from "./httpErrors.js";
+import { createStaticServer, safeSegments } from "./static.js";
+import { badRequestUrl, badJson, notFound, methodNotAllowed, payloadTooLarge, toErrorResponse, HttpCode } from "./httpErrors.js";
+
+import fs from "node:fs";
+import path from "node:path";
 
 const BODY_METHODS = new Set(["POST", "PUT", "PATCH"]);
 const DEFAULT_MAX_BODY_BYTES = 1_000_000;
@@ -61,7 +65,7 @@ function sendJson(res, status, body, { headers = {}, headOnly = false } = {}) {
 
 /**
  * Builds the web server (it does not start listening; server.js does that).
- *   registerRoutes(router)  lets later builds add their API routes without touching this file.
+ * RegisterRoutes(router) 
  * A route handler receives { req, params, query, body } and returns { status?, body? }.
  * It never writes to the response itself, and it may throw: every error leaves through one door.
  */
@@ -73,6 +77,15 @@ export function createApp({
 } = {}) {
   if (typeof publicDir !== "string" || publicDir === "") {
     throw new TypeError("createApp needs a publicDir");
+  }
+
+  // Determine at start-up whether the production frontend build exists.
+  let publicDirExists = false;
+  try {
+    fs.accessSync(publicDir);
+    publicDirExists = true;
+  } catch {
+    publicDirExists = false;
   }
 
   const router = createRouter();
@@ -100,7 +113,48 @@ export function createApp({
     if (req.method !== "GET" && req.method !== "HEAD") {
       throw methodNotAllowed(["GET", "HEAD"]);
     }
-    return serveStatic(req, res, pathname);
+
+    if (!publicDirExists) {
+      res.writeHead(503, {
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Content-Type-Options": "nosniff",
+      });
+      res.end(
+        JSON.stringify({
+          error: {
+            code: "SERVICE_UNAVAILABLE",
+            message: "The production frontend build is not available. Run `npm run client:build` to generate it.",
+          },
+        }),
+      );
+      return;
+    }
+
+    // Validate path safety before attempting to serve. 
+    const segments = safeSegments(pathname);
+    if (!segments) throw notFound("File not found");
+
+    try {
+      return await serveStatic(req, res, pathname);
+    } catch (error) {
+      // SPA fallback: when a safe, extensionless, single-segment path is not
+      // found as a file, serve index.html so the React router can handle the
+      // route on direct navigation or refresh. 
+      if (
+        error.code === HttpCode.NOT_FOUND &&
+        req.method === "GET" &&
+        pathname !== "/index.html" &&
+        path.extname(pathname) === "" &&
+        !pathname.slice(1).includes("/")
+      ) {
+        try {
+          return await serveStatic(req, res, "/index.html");
+        } catch {
+          //if index.html is missing, fall through to the original error handler below
+        }
+      }
+      throw error;
+    }
   }
 
   return http.createServer((req, res) => {

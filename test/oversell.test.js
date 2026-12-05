@@ -15,8 +15,18 @@ describe("overselling: last ticket sold to exactly one person", () => {
   let eventId;
   let tierId;
 
+  let demoUserId;
+
   before(async () => {
     repo = createSqliteRepository(":memory:");
+    // Create a demo user so booking.user_id FK constraint is satisfied.
+    const user = await repo.createUser({
+      email: "oversell-tester@example.com",
+      passwordHash: "$dummy-hash-placeholder",
+      role: "attendee",
+    });
+    demoUserId = user.id;
+
     const event = await repo.createEvent({
       title: "Last Seat",
       city: "Lagos",
@@ -51,7 +61,7 @@ describe("overselling: last ticket sold to exactly one person", () => {
             customerName: `Buyer-${i + 1}`,
             quantity: 1,
             totalCents: 500000,
-            userId: `u-${i + 1}`,
+            userId: demoUserId,
           })
           .then(() => {
             successes += 1;
@@ -102,7 +112,7 @@ describe("overselling: last ticket sold to exactly one person", () => {
             customerName: `Buyer-${i + 1}`,
             quantity: 1,
             totalCents: 1000,
-            userId: `u2-${i + 1}`,
+            userId: demoUserId,
           })
           .then(() => {
             successes += 1;

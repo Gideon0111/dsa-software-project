@@ -17,13 +17,46 @@ function main() {
   const db = createConnection(SEED_DB_PATH);
   applySchema(db, schemaSql);
 
+  // ── Seed demo users (idempotent) ──
+  const insertUser = db.prepare(
+    "INSERT OR IGNORE INTO users(id, email, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?)"
+  );
+  const now = new Date().toISOString();
+
+  // Demo organizer: org-001 / org@example.com
+  insertUser.run(
+    "org-001",
+    "org@example.com",
+    "$dummy-hash-placeholder",
+    "organizer",
+    now
+  );
+  // Demo attendee: att-001 / att@example.com
+  insertUser.run(
+    "att-001",
+    "att@example.com",
+    "$dummy-hash-placeholder",
+    "attendee",
+    now
+  );
+  // Demo staff: staff-001 / staff@example.com
+  insertUser.run(
+    "staff-001",
+    "staff@example.com",
+    "$dummy-hash-placeholder",
+    "staff",
+    now
+  );
+
+  const DEMO_ORGANIZER_ID = "org-001";
+
   const eventId = "evt-demo-last-seat";
   const tierId = "tier-demo-last-seat";
 
   const existing = db.prepare("SELECT id FROM events WHERE id = ?").get(eventId);
   if (!existing) {
     db.prepare(
-      "INSERT INTO events(id, title, city, venue, starts_at, status, tier_ids) VALUES (?, ?, ?, ?, ?, ?, ?)"
+      "INSERT INTO events(id, title, city, venue, starts_at, status, organizer_id, tier_ids) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
     ).run(
       eventId,
       "Last Seat Demo",
@@ -31,6 +64,7 @@ function main() {
       "Demo Hall",
       "2027-06-01T19:00:00Z",
       "PUBLISHED",
+      DEMO_ORGANIZER_ID,
       JSON.stringify([tierId])
     );
 
@@ -44,7 +78,7 @@ function main() {
   }
   // NEW: seed the six sample events (idempotent: skips any that already exist).
   const insertEvent = db.prepare(
-    "INSERT INTO events(id, title, city, venue, starts_at, status, tier_ids) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    "INSERT INTO events(id, title, city, venue, starts_at, status, organizer_id, tier_ids) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
   );
   const insertTier = db.prepare(
     "INSERT INTO ticket_tiers(id, event_id, name, price_cents, capacity, sold) VALUES (?, ?, ?, ?, ?, ?)"
@@ -52,7 +86,7 @@ function main() {
   let added = 0;
   for (const e of mockEvents) {
     if (db.prepare("SELECT id FROM events WHERE id = ?").get(e.id)) continue;
-    insertEvent.run(e.id, e.title, e.city, e.venue, e.startsAt, e.status, JSON.stringify(e.tiers.map((t) => t.id)));
+    insertEvent.run(e.id, e.title, e.city, e.venue, e.startsAt, e.status, DEMO_ORGANIZER_ID, JSON.stringify(e.tiers.map((t) => t.id)));
     for (const t of e.tiers) insertTier.run(t.id, e.id, t.name, t.priceCents, t.capacity, t.sold);
     added++;
   }

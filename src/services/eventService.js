@@ -4,6 +4,16 @@ import { parseRealDate } from "../domain/dates.js";
 import { filterEvents, sortEvents } from "../domain/eventSearch.js";
 import { EventStatus } from "../domain/inventory.js";
 
+function assertOwnsEvent(event, organizerId, action) {
+  if (!organizerId || event.organizerId !== organizerId) {
+    throw new DomainError(
+      ErrorCode.FORBIDDEN,
+      `You can only ${action} your own events`,
+      { eventId: event.id },
+    );
+  }
+}
+
 export function createEventService(repository) {
   return {
     async createEvent({ title, city, venue, startsAt, organizerId }) {
@@ -28,20 +38,15 @@ export function createEventService(repository) {
     },
 
     async addTier(eventId, { name, priceCents, capacity }, organizerId) {
+      // CHANGED: fetch the event and check ownership BEFORE validating the body.
+      // WHY: authorization should come first, so a non-owner gets 403 rather than
+      // learning about validation rules for an event they don't own.
+      const event = await repository.getEvent(eventId);
+      assertOwnsEvent(event, organizerId, "add tiers to");
+
       const tierName = requireText(name, "name");
       const price = requireInteger(priceCents, "priceCents", { min: 0 });
       const seats = requireInteger(capacity, "capacity", { min: 1 });
-
-      const event = await repository.getEvent(eventId);
-
-      // Ownership check: only the event's organizer may add tiers.
-      if (event.organizerId !== undefined && event.organizerId !== organizerId) {
-        throw new DomainError(
-          ErrorCode.FORBIDDEN,
-          `You can only add tiers to your own events`,
-          { eventId },
-        );
-      }
 
       const existingTiers = await repository.listTiers(eventId);
       const clash = existingTiers.some((t) => t.name.toLowerCase() === tierName.toLowerCase());
@@ -59,13 +64,7 @@ export function createEventService(repository) {
     async publishEvent(eventId, organizerId) {
       const event = await repository.getEvent(eventId);
 
-      if (event.organizerId !== undefined && event.organizerId !== organizerId) {
-        throw new DomainError(
-          ErrorCode.FORBIDDEN,
-          `You can only publish your own events`,
-          { eventId },
-        );
-      }
+      assertOwnsEvent(event, organizerId, "publish");
 
       if (event.status === EventStatus.PUBLISHED) {
         throw new DomainError(ErrorCode.INVALID_STATE, `Event "${eventId}" is already published`);
@@ -79,14 +78,8 @@ export function createEventService(repository) {
 
     async unpublishEvent(eventId, organizerId) {
       const event = await repository.getEvent(eventId);
-
-      if (event.organizerId !== undefined && event.organizerId !== organizerId) {
-        throw new DomainError(
-          ErrorCode.FORBIDDEN,
-          `You can only unpublish your own events`,
-          { eventId },
-        );
-      }
+     
+      assertOwnsEvent(event, organizerId, "unpublish");
 
       if (event.status === EventStatus.DRAFT) {
         throw new DomainError(ErrorCode.INVALID_STATE, `Event "${eventId}" is already a draft`);
@@ -121,7 +114,10 @@ export function createEventService(repository) {
     },
 
     async searchEvents(criteria = {}, sortBy = "date") {
-      const summaries = await repository.listEvents({ publishedOnly: true });
+      const summaries = await repository.listEvents({
+        publishedOnly: criteria.publishedOnly ?? true,
+        organizerId: criteria.organizerId,
+      });
       const filtered = filterEvents(summaries, criteria);
       return sortEvents(filtered, sortBy);
     },

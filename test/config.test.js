@@ -28,9 +28,10 @@ describe("PORT", () => {
 });
 
 describe("loadConfig", () => {
-  test("points publicDir at the project's public folder and is frozen", () => {
+  test("points publicDir at the client/dist folder and is frozen", () => {
     const config = loadConfig({});
-    assert.equal(path.basename(config.publicDir), "public");
+    assert.equal(path.basename(config.publicDir), "dist");
+    assert.equal(path.basename(path.dirname(config.publicDir)), "client");
     assert.ok(path.isAbsolute(config.publicDir));
     assert.ok(Object.isFrozen(config));
   });
