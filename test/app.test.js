@@ -253,6 +253,53 @@ describe("static files", () => {
   });
 });
 
+describe("SPA fallback: client-side routes serve index.html", () => {
+  test("an unknown single-segment path without extension serves index.html", async () => {
+    const res = await fetch(`${base}/login`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type"), /^text\/html/);
+    assert.equal(await res.text(), "<h1>Home page</h1>");
+  });
+
+  test("an unknown single-segment path with query serves index.html", async () => {
+    const res = await fetch(`${base}/event?id=abc-123`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type"), /^text\/html/);
+    assert.equal(await res.text(), "<h1>Home page</h1>");
+  });
+
+  test("a path with a file extension that does not exist is 404, not index.html", async () => {
+    const res = await fetch(`${base}/nonexistent.html`);
+    assert.equal(res.status, 404);
+    assertErrorShape(await res.json(), "NOT_FOUND");
+  });
+
+  test("a multi-segment path without extension is 404, not index.html", async () => {
+    const res = await fetch(`${base}/assets/deep/path`);
+    assert.equal(res.status, 404);
+    assertErrorShape(await res.json(), "NOT_FOUND");
+  });
+
+  test("API routes never fall through to SPA handler", async () => {
+    const res = await fetch(`${base}/api/nonexistent`);
+    assert.equal(res.status, 404);
+    assert.match(res.headers.get("content-type"), /^application\/json/);
+    assertErrorShape(await res.json(), "NOT_FOUND");
+  });
+
+  test("static assets get aggressive cache headers", async () => {
+    await writeFile(path.join(tmp, "public", "cache-test.js"), "console.log(1);");
+    const res = await fetch(`${base}/cache-test.js`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("cache-control"), /public, max-age=31536000, immutable/);
+  });
+
+  test("HTML is not cached with immutable headers", async () => {
+    const res = await fetch(`${base}/`);
+    assert.ok(!res.headers.get("cache-control")?.includes("immutable"));
+  });
+});
+
 describe("static files: nothing outside public/ can ever be read", () => {
   const attacks = [
     "/../secret.txt",
@@ -296,12 +343,14 @@ describe("createApp", () => {
     assert.throws(() => createApp({ publicDir: "" }), TypeError);
   });
 
-  test("a missing public folder gives 404s, not a crash", async () => {
+  test("a missing public folder gives a controlled error, not a crash", async () => {
     const lonely = createApp({ publicDir: path.join(tmp, "does-not-exist"), logger: { error() {} } });
     await new Promise((resolve) => lonely.listen(0, "127.0.0.1", resolve));
     try {
       const res = await fetch(`http://127.0.0.1:${lonely.address().port}/`);
-      assert.equal(res.status, 404);
+      assert.equal(res.status, 503);
+      const body = await res.json();
+      assert.equal(body.error.code, "SERVICE_UNAVAILABLE");
       const health = await fetch(`http://127.0.0.1:${lonely.address().port}/health`);
       assert.equal(health.status, 200);
     } finally {

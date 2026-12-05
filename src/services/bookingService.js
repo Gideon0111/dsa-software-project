@@ -21,7 +21,7 @@ export function createBookingService(repository, paymentGateway) {
 
     const tier = await repository.getTier(tierId);
 
-    //Checks if the event is already published, if not throws an error. This is to prevent booking tickets for events that are not yet published.
+    //Defensive! Checks if the event is already published, if not throws an error. This is to prevent booking tickets for events that are not yet published.
     const event = await repository.getEvent(tier.eventId);
 if (event.status !== EventStatus.PUBLISHED) {
   throw new DomainError(
@@ -30,7 +30,6 @@ if (event.status !== EventStatus.PUBLISHED) {
     { eventId: event.id },
   );
 }
-    
     const available = tier.capacity - tier.sold;
     if (count > available) {
       throw new DomainError(
@@ -90,6 +89,26 @@ if (event.status !== EventStatus.PUBLISHED) {
 
     const booking = await repository.getBooking(ref);
     assertOwnership(booking, userId);
+
+    // If the booking is pending and has expired, auto-cancel it and release the seat.
+    if (booking.status === BookingState.PENDING && booking.expiresAt && Date.now() > booking.expiresAt) {
+      // Auto-cancel: decrement tier sold count and set booking status to CANCELLED
+      const tier = await repository.getTier(booking.tierId);
+      if (tier) {
+        tier.sold -= booking.quantity;
+        await repository.updateTier(booking.tierId, { sold: tier.sold });
+      }
+      const updated = await repository.updateBooking(ref, {
+        status: BookingState.CANCELLED,
+        cancelledAt: new Date().toISOString(),
+      });
+      return {
+        booking: updated,
+        seatsAvailable: tier ? tier.capacity - tier.sold : 0,
+        expired: true,
+        message: "The booking has expired and the seat has been released.",
+      };
+    }
 
     if (booking.status === BookingState.PAID) {
       throw new DomainError(
@@ -156,9 +175,49 @@ if (event.status !== EventStatus.PUBLISHED) {
     };
   }
 
+  async function listUserBookings(userId) {
+  const bookings = await repository.listBookingsByUser(userId);
+
+  // Auto-release seats for expired pending bookings.
+  // This runs whenever a user views their bookings, ensuring expired holds free up seats immediately.
+  for (const booking of bookings) {
+    if (
+      booking.status === BookingState.PENDING &&
+      booking.expiresAt &&
+      Date.now() > booking.expiresAt
+    ) {
+      const tier = await repository.getTier(booking.tierId);
+      if (tier) {
+        tier.sold -= booking.quantity;
+        await repository.updateTier(booking.tierId, { sold: tier.sold });
+      }
+      await repository.updateBooking(booking.reference, {
+        status: BookingState.CANCELLED,
+        cancelledAt: new Date().toISOString(),
+      });
+      booking.status = BookingState.CANCELLED;
+    }
+  }
+
+  return bookings;
+}
+
+  async function getBooking(reference, userId) {
+    const booking = await repository.getBooking(reference);
+    assertOwnership(booking, userId);
+    return booking;
+  }
+
+  async function listAllBookings() {
+    return repository.listAllBookings();
+  }
+
   return Object.freeze({
     bookTickets,
     payBooking,
     cancelBooking,
+    listUserBookings,
+    getBooking,
+    listAllBookings,
   });
 }

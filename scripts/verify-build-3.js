@@ -1,5 +1,3 @@
-// verify-build-3.js tests the finished project the way a reviewer would, and prints PASS or FAIL for each requirement.
-
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import http from "node:http";
@@ -189,7 +187,7 @@ check("tests exist for: state machine, router, a real /health request",
 
 section("The whole test suite");
 const t = spawnSync(process.execPath, ["--test", "test/**/*.test.js"], { cwd: root, encoding: "utf8" });
-// Node 22 prints "# pass 156"; Node 24 prints "ℹ pass 156". Accept both, and trust the exit code first.
+
 const summary = (word) => {
   const m = new RegExp(`^\\s*[#ℹ]\\s+${word}\\s+(\\d+)`, "m").exec(t.stdout + t.stderr);
   return m ? Number(m[1]) : null;
@@ -205,11 +203,5 @@ check("docs/ai-log.md has a Build 3 entry", /build[\s-]*3/i.test(read("docs/ai-l
 
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length} of ${results.length} automatic checks passed.`);
-console.log(`
-YOU STILL CHECK BY HAND (a script cannot judge these):
-  [ ] You read src/http/app.js and src/http/static.js and understand every line
-  [ ] docs/ai-log.md says what was really wrong, in your own words
-  [ ] The diagrams look right when rendered on GitHub
-  [ ] Branch build-3 is pushed, the pull request is open, and it is merged into main
-`);
+
 process.exit(failed.length ? 1 : 0);

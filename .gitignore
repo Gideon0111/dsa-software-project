@@ -6,5 +6,6 @@ data/
 .env
 .DS_Store
 coverage/
+client/dist/
 # Private AI agent documentation
-docs/AGENT_CONTEXT.md
+docs/AGENT_CONTEXT.md.env

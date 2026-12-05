@@ -10,7 +10,7 @@ Each Build is one weekly session, and each one ends with something you can run a
 | [4](build-4.md) | 7 | Working REST API (in memory) | S02, S03, S04, S05, S06, S07 |
 | [5](build-5.md) | 8 | SQLite and the overselling fix | S08 |
 | [6](build-6.md) | 9 | Frontend on mock data | S05, S06, S07 |
-| [7](build-7.md) | 10 | Login, roles and a connected app | S01, S13, S02, S03, S04 |
+| [7](build-7.md) | 10 | Login, roles and a connected app | S01, S13, S02, S03, S04 | ✅ Complete |
 | [8](build-8.md) | 11 | Refunds, waitlist, expiry, real test suite | S09, S10, S11, S12 |
 | [9](build-9.md) | 12 | QR check-in, CI, security, demo-ready | S14, S15, S16 |
 

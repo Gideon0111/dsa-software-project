@@ -5,8 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// CHANGED: anchored to the project folder (not process.cwd()), so `npm start` and
-// `npm run seed` always use the SAME database file wherever the command is run from.
+// CHANGED: anchored to the project folder, so `npm start` and `npm run seed` always use the SAME database file wherever the command is run from.
 const DEFAULT_DB_PATH = path.resolve(__dirname, "..", "..", "data", "ticketing.sqlite");
 
 export function resolveDbPath(dbPath) {
@@ -16,14 +15,13 @@ export function resolveDbPath(dbPath) {
 export function openDatabase(dbPath) {
   const target = resolveDbPath(dbPath);
 
-  // Ensure the directory exists so a fresh file-based DB can be created.
+// Ensure the directory exists so a fresh file-based DB can be created.
   const dir = path.dirname(target);
   fs.mkdirSync(dir, { recursive: true });
 
   const db = new DatabaseSync(target);
 
   db.exec("PRAGMA foreign_keys = ON");
-
   return db;
 }
 
@@ -44,6 +42,40 @@ export function applySchema(db, schemaSql) {
 
   for (const statement of statements) {
     db.exec(statement);
+  }
+}
+
+// ── Schema versioning (PRAGMA user_version) ──────────────────────────────
+export function getSchemaVersion(db) {
+  const row = db.prepare("PRAGMA user_version").get();
+  return row?.user_version ?? 0;
+}
+
+export function setSchemaVersion(db, version) {
+  db.exec(`PRAGMA user_version = ${version}`);
+}
+
+export function applyMigrations(db) {
+  const version = getSchemaVersion(db);
+
+  if (version < 1) {
+    const eventsCols = db.prepare("PRAGMA table_info(events)").all().map((row) => row.name);
+    const usersCols = db.prepare("PRAGMA table_info(users)").all().map((row) => row.name);
+
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!eventsCols.includes("organizer_id")) {
+        db.exec("ALTER TABLE events ADD COLUMN organizer_id TEXT REFERENCES users(id)");
+      }
+      if (!usersCols.includes("created_at")) {
+        db.exec("ALTER TABLE users ADD COLUMN created_at TEXT NOT NULL DEFAULT ''");
+      }
+      setSchemaVersion(db, 1);
+      db.exec("COMMIT");
+    } catch (error) {
+      try { db.exec("ROLLBACK"); } catch { /* ignore rollback errors */ }
+      throw error;
+    }
   }
 }
 //Open the default database and apply the schema. Convenience entry point used by the repository and the seed script.

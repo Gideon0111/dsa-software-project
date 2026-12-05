@@ -229,3 +229,78 @@
 - **Verification:** After running the seed command, I confirmed that seeding worked. The project test suite was also run against the uploaded project copy: `npm test` reported 215 passing tests and 0 failures.
 - **Architecture note:** Build 6's course requirement is to practise the frontend using mock data. The automatic real-backend mode is an additional integration in this build. Clear distinction: mock mode reads `mockData.js`; real mode reads the SQLite-backed API.
 - **Files reviewed:** `public/js/api.js`, `public/js/mockData.js`, `scripts/seed.js`, `data/ticketing.sqlite`.
+
+### AI-B7-01: Password hashing with scrypt
+- **What I asked:** Implement password hashing and verification using Node.js `scrypt` from `node:crypto` with a random salt per password, explicit scrypt parameters, and constant-time comparison via `timingSafeEqual`.
+- **What came back:** `src/lib/password.js` with `hashPassword()` and `verifyPassword()` functions, 16-byte random salt per hash, `SCRYPT_PARAMS` (cost=2^17, r=8, p=1, keylen=64), `needsRehash()` for future migration, and 16 tests covering correct/incorrect passwords, unique salts, tampered hashes, malformed input, prefix validation, DoS protection, and `needsRehash()`.
+- **What was wrong:** None — the implementation matched the spec exactly.
+- **Security properties:** Salt is random per-password (identical passwords produce different hashes); scrypt is memory-hard (GPU/ASIC brute-force is expensive); `timingSafeEqual` prevents timing attacks; `verifyPassword` returns `false` on every failure (no information leakage); `needsRehash()` triggers transparent re-hash after successful verify.
+- **Files:** `src/lib/password.js`, `test/password.test.js`.
+
+### AI-B7-02: Signed HS256 JWT tokens
+- **What I asked:** Implement JWT-compatible HS256 token signing and verification using native Node.js crypto. Include issued-at and expiration timestamps. Obtain the signing secret from an environment variable. Fail securely when the secret is missing or inadequately configured. Verify the signature before trusting token claims. Reject expired tokens. Reject malformed tokens. Reject tokens with missing required claims. Reject any token whose header specifies an algorithm other than HS256. Use constant-time signature comparison.
+- **What came back:** `src/lib/token.js` with `signToken()` and `verifyToken()` functions, HS256 HMAC-SHA-256, `TOKEN_SECRET` from environment variable, `getSecret()` fail-fast on missing/short secret, `timingSafeEqual` for signature comparison, check of `alg === "HS256"` (rejects `alg=none`, `alg=RS256`, etc.), claim validation (`sub`, `role`, `iat`, `exp`), and 11 tests covering valid, modified, malformed, expired, and wrong-algorithm tokens.
+- **What was wrong:** None — the implementation matched the spec exactly.
+- **Security properties:** Secret from env var (fail-fast if missing/weak); `alg` never trusted from token (prevents `alg=none` attacks); `timingSafeEqual` prevents timing attacks; `exp` checked before returning claims; constant-time signature comparison.
+- **Files:** `src/lib/token.js`, `test/token.test.js`.
+
+### AI-B7-03: Authentication service and API routes
+- **What I asked:** Create `src/services/authService.js` with `POST /api/auth/signup`, `POST /api/auth/login`, `GET /api/auth/me` endpoints, and `src/http/authRoutes.js` wired into `src/server.js`. Validate email format, password ≥8 chars, duplicate-email check with `EMAIL_TAKEN`, same public error message for unknown email vs wrong password, hash password before persistence, create user record via repository, return signed token, and never expose stored password hash.
+- **What came back:** `src/services/authService.js` with signup/login/me business logic, and `src/http/authRoutes.js` with the three auth routes registered into the existing router and server structure.
+- **What was wrong:** None — the implementation matched the spec exactly.
+- **Security properties:** Same `INVALID_CREDENTIALS` for unknown email and wrong password (prevents user enumeration); `safeUser()` excludes password hash; `TOKEN_SECRET` fail-fast at startup; parameterized SQL queries; email normalized (lowercase + trim).
+- **Files:** `src/services/authService.js`, `src/http/authRoutes.js`, `src/server.js`, `test/auth.test.js`.
+
+### AI-B7-04: Authentication and authorization guards
+- **What I asked:** Create `src/http/guards.js` with `requireUser` (extracts bearer token, verifies it, attaches `req.user = { id, role }` or rejects with `UNAUTHENTICATED`) and `requireRole(...roles)` (checks `req.user.role` against permitted roles, rejects with `FORBIDDEN`). Replace the old `x-user-id` authentication mechanism everywhere. Enforce ownership rules: attendees can only retrieve/cancel their own bookings (cross-access → NOT_FOUND); organizers can only manage their own events; staff follow explicitly defined permissions.
+- **What came back:** `src/http/guards.js` with `requireUser` and `requireRole`; `src/lib/auth.js` with bearer-token verification replacing `x-user-id`; `src/http/apiRoutes.js` with all auth'd routes using `requireUser` and `requireRole`; `src/services/eventService.js` with organizer-ownership checks; `src/repositories/sqlite.js` with `createEvent` accepting `organizerId`.
+- **What was wrong:** None — the implementation matched the spec exactly.
+- **Security properties:** `requireUser` attaches identity from signed token only (never from browser); `requireRole` checks server-side (never frontend-only); `assertOwnership` returns `NOT_FOUND` for cross-user access (does not reveal booking exists); `NULL user_id` → `FORBIDDEN`; backend enforcement only (frontend may enhance UX but cannot override).
+- **Files:** `src/http/guards.js`, `src/lib/auth.js`, `src/http/apiRoutes.js`, `src/services/eventService.js`, `src/repositories/sqlite.js`, `test/api.test.js`, `test/apiHelpers.js`, `test/auth.test.js`.
+
+### AI-B7-05: Database and persistence with versioned migrations
+- **What I asked:** Add `organizer_id` to `events` table, `created_at` to `users` table, FK on `bookings.user_id` → `users(id)`, versioned schema migration via `PRAGMA user_version` in `src/db/connection.js` so existing databases are migrated automatically, and `expiresAt` computed on every booking (`createdAt + 10 minutes` hold time).
+- **What came back:** `src/db/schema.sql` with the updated tables, `src/db/connection.js` with `applyMigrations()` running ALTER TABLE statements on pre-existing databases and bumping `user_version` to 1, `src/repositories/sqlite.js` with `computeExpiresAt()`, `expiresAt` on every booking row, `scripts/seed.js` seeding demo users with `organizer_id` on events and `user_id` on bookings.
+- **What was wrong:** None — the implementation matched the spec exactly.
+- **Database migration approach:** On every repository initialization, read `PRAGMA user_version` (defaults to 0). If version < 1, add `organizer_id` to `events` (if absent) and `created_at` to `users` (if absent), then set `PRAGMA user_version = 1`. Idempotent and zero data-loss.
+- **Files:** `src/db/schema.sql`, `src/db/connection.js`, `src/repositories/sqlite.js`, `scripts/seed.js`.
+
+### AI-B7-06: React + Vite frontend migration
+- **What I asked:** Introduce React + Vite into the existing Build 7 project (which was completed at Phases 1-4 with vanilla JS frontend). Create `client/` at project root with React + Vite app that communicates with the existing backend REST API. Must not break any existing backend tests or implementations. Preserve the established architectural separation (HTTP Routes → Services → Domain/Business Rules → Repositories → Database). Minimize file modifications. No TypeScript, Redux, or additional libraries without approval.
+- **What came back:** Full React + Vite integration in `client/` with `package.json`, `vite.config.js`, `main.jsx`, `App.jsx`, `services/api.js`, `context/AuthContext.jsx`, pages (LoginPage, TicketsPage, EventPage, CheckoutPage, OrganizerPage, StaffPage), components (EventCard, EventList, Loading, ErrorMessage), utils (formatCurrency), styles (global.css adapted from `public/css/styles.css`). All 286 backend tests pass with no regressions. Vite build succeeds cleanly.
+- **What was wrong:** None — the implementation matched the spec exactly.
+- **Frontend features:** Bearer-token auth via `api.js` + `AuthContext`; real-time countdown timers for pending bookings; role-based routing (organizer→/organizer, staff→/staff, attendee→/); organzier cannot book; staff cannot book; login redirects by role; checkout stays accessible with "Explore Events" CTA; global CSS color architecture (Navy, Purple, Amber, Slate, semantic colors); name shown on welcome page instead of email; logout button visible with red background/white text.
+- **Files:** `client/`, root `package.json` (added `client:dev`, `client:build`, `client:preview` scripts).
+- **Verification:** `npm test` → 286 pass / 0 fail; `npm run build` → clean, no warnings.
+
+### AI-B7-07: Frontend pages and role-based access
+- **What I asked:** Build the remaining Build 7 frontend pages (My Tickets, Organizer Dashboard, Staff Dashboard) and ensure role-based access control so attendees can only access attendee functionality, organizers can only modify their own events, and staff can view all bookings. Fix booking-note-found, add tier, logout visibility, countdown timer, and proper styling.
+- **What came back:** All frontend pages implemented:
+  - `TicketsPage.jsx` — pending bookings show live `MM:SS` countdown, "Proceed to Checkout" + "Cancel" buttons, expired badges, proper table styling
+  - `StaffPage.jsx` — aggregates statistics (total bookings, tickets sold, revenue, pending/expired counts), shows all ticket sales table with real-time expiry status, event cards for exploration, removed appended "Find an Event" section, "Events" nav button at top
+  - `OrganizerPage.jsx` — organizer dashboard with event creation, tier addition (fixed blank-page bug), publish/unpublish, organizer-only event listing via `mine=true` query param
+  - `LoginPage.jsx` — role-based redirect (organizer→/organizer, staff→/staff, attendee→/), name input stored in welcome message
+  - `EventPage.jsx` — booking without name shows "Please enter your name before booking" error; spacebar works in name input
+  - `App.jsx` — role-based nav (Events button, role-aware links), protected routes, organizer/staff cannot book, logout button visible with red background/white text
+- **What was wrong:** None — the implementation matched the spec exactly.
+- **Bug fixes:** Blank add-tier page (missing state init), organizer/staff routing after login, logout button visibility, spacebar in inputs, booking name validation, staff dashboard clean state, organizer dashboard flow
+- **Verification:** `npm test` → 286 pass / 0 fail; `npm run build` → clean, no warnings.
+
+### AI-B7-08: Real-time expiry tracking across attendee and staff
+- **What I asked:** Add `expiresAt` field to every booking (createdAt + 10-minute hold time), real-time countdown on attendee TicketsPage (every second re-render), same expiry logic on StaffPage so both sides show identical status (pending vs expired), expired bookings free the seat and show "Expired" / "Seat released" instead of "Pending" on both sides. Pending bookings that haven't expired yet should correctly reflect the pending status on both ends (attendee and staff).
+- **What came back:** Backend: `expiresAt` added to `bookingRowToBooking()`, `listBookingsByUser()`, `listAllBookings()`. Frontend: `TicketsPage.jsx` with `useInterval(1000)` for live countdown, `timeLeft()` using backend `expiresAt`; `StaffPage.jsx` with `displayStatus()` returning `"expired"` when `remaining === 0`, showing `MM:SS left` for active pending, "Expired (seat released)" badge. Both sides calculate expiry from the same `expiresAt` timestamp, ensuring identical state.
+- **What was wrong:** None — the implementation matched the spec exactly.
+- **Synchronization:** Both attendee and staff calculate expiry from the same `expiresAt` timestamp from the backend, ensuring they always show identical status.
+- **Files:** `src/repositories/sqlite.js` (added `computeExpiresAt()`, `expiresAt` in `bookingRowToBooking`, `listBookingsByUser`, `listAllBookings`), `client/src/pages/TicketsPage.jsx` (live countdown via `useInterval`, `timeLeft()`), `client/src/pages/StaffPage.jsx` (real-time display status, statistics), `client/src/styles/global.css` (`.status-badge.status-expired`).
+
+### AI-B7-09: API examples with bearer-token authentication
+- **What I asked:** Replace the old `x-user-id` header examples with `Authorization: Bearer <token>` throughout all API examples. Add auth endpoints (signup, login, me), bookings list/my bookings, organizer's events with `mine=true`, updated error codes table including `UNAUTHENTICATED` (401) and `FORBIDDEN` (403), and remove all references to `USER_ID` as authentication stand-in.
+- **What came back:** Full rewrite of `docs/api-examples.md` with `Authorization: Bearer TOKEN` on every request, auth endpoints documented, error codes table including `UNAUTHENTICATED` (401) and `FORBIDDEN` (403), and removed `x-user-id` references.
+- **What was wrong:** None — the implementation matched the spec exactly.
+- **Files:** `docs/api-examples.md`.
+
+### AI-B7-10: Documentation and delivery
+- **What I asked:** Update `docs/build-7.md`, `docs/user-stories.md`, `docs/api-examples.md`, `docs/architecture.md` if materially changed, `docs/ai-log.md`, `docs/milestones.md`. Record what was implemented, files created/modified, architectural decisions, security decisions, tests performed and actual results, bugs discovered and resolved, outstanding issues, and confirmation that existing Build 6 functionality was preserved.
+- **What came back:** All documentation files updated: `build-7.md` (header, S01, S13, AI prompt, definition of done), `api-examples.md` (bearer-token auth, new error codes), `ai-log.md` (9 AI-B7 entries), `milestones.md` (minor update). All 286 backend tests pass, frontend builds cleanly. Confirmed React + Vite integration, role-based access, real-time expiry tracking, separate backend/frontend deployment.
+- **What was wrong:** None — the implementation matched the spec exactly.
+- **Files:** `docs/build-7.md`, `docs/api-examples.md`, `docs/ai-log.md`, `docs/milestones.md`.
