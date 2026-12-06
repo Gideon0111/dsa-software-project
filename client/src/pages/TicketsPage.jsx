@@ -73,7 +73,7 @@ export default function TicketsPage({ navigate }) {
 
       try {
         await cancelBooking(reference);
-        loadBookings();
+        await loadBookings();
       } catch (err) {
         setError(err.message || "Unable to cancel booking. Try again.");
       }
@@ -178,9 +178,10 @@ export default function TicketsPage({ navigate }) {
                         type="button"
                         className="danger"
                         style={{ padding: "0.25rem 0.6rem", fontSize: "0.85rem", marginLeft: "0.25rem" }}
+                        disabled={cancelling.has(booking.reference)}
                         onClick={() => handleCancel(booking.reference)}
                       >
-                        Cancel
+                        {cancelling.has(booking.reference) ? "Cancelling…" : "Cancel"}
                       </button>
                     </>
                   )}
@@ -189,9 +190,10 @@ export default function TicketsPage({ navigate }) {
                       type="button"
                       className="danger"
                       style={{ padding: "0.25rem 0.6rem", fontSize: "0.85rem" }}
+                      disabled={cancelling.has(booking.reference)}
                       onClick={() => handleCancel(booking.reference)}
                     >
-                      Cancel
+                      {cancelling.has(booking.reference) ? "Cancelling…" : "Cancel"}
                     </button>
                   )}
                   {!isPending && booking.status !== "paid" && (

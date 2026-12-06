@@ -273,9 +273,16 @@ function WaitlistOffers({ user }) {
   const [loading, setLoading] = useState(true)
   const [offerError, setOfferError] = useState(null)
   const [accepting, setAccepting] = useState(new Set())
+  const [now, setNow] = useState(Date.now())
 
   useEffect(() => {
     loadOffers()
+  }, [user?.id])
+
+  // Keep the offer countdown current while the component is visible.
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
   }, [])
 
   async function loadOffers() {
@@ -297,7 +304,7 @@ function WaitlistOffers({ user }) {
     try {
       await acceptWaitlistOffer(offerId)
       setOfferError(null)
-      loadOffers()
+      await loadOffers()
     } catch (err) {
       setOfferError(err.message || "Unable to accept offer. Try again.")
     } finally {
@@ -308,7 +315,6 @@ function WaitlistOffers({ user }) {
   if (loading) return <div>Loading waitlist offers…</div>
   if (offerError) return <div className="message error">{offerError}</div>
 
-  const now = Date.now()
   const activeOffers = offers.filter((o) => o.status === "offered" && new Date(o.expiresAt).getTime() > now)
   if (activeOffers.length === 0) return null
 
@@ -324,7 +330,7 @@ function WaitlistOffers({ user }) {
         return (
           <div key={offer.id} style={{ marginBottom: "0.5rem" }}>
             <span>Offer for {offer.quantity} ticket{offer.quantity > 1 ? "s" : ""}</span>
-            <span style={{ marginLeft: "1rem", fontSize: "0.85rem" }}>{mins} minute{offer.quantity > 1 ? "s" : ""} remaining</span>
+            <span style={{ marginLeft: "1rem", fontSize: "0.85rem" }}>{mins} minute{mins === 1 ? "" : "s"} remaining</span>
             {buttonDisabled && <span className="error">Expired</span>}
             {!buttonDisabled && (
               <button
