@@ -1,3 +1,13 @@
+# Current project status — 6 December 2026
+
+The repository now contains the completed Builds 1–8 implementation. The active stack is Node.js ES modules (Node >=22.13), native `node:sqlite` persistence, a React/Vite frontend under `client/`, and the Node built-in test runner. The architecture is Routes → Services → Domain → Repositories. SQLite is the production repository; the memory repository is used as a test double.
+
+Build 8 covers refund policy and cancellation, unpaid booking expiry, waitlist registration, timed waitlist offers, and React UI integration. The latest concurrency/integrity hardening is recorded in `docs/build-8.md` and `docs/ai-log.md`. Migration 3 adds `bookings.payment_in_progress`; migrations run when the SQLite repository is created. Do not delete `data/ticketing.sqlite` to resolve migration issues.
+
+The historical notes below contain older build-era snapshots. Where they conflict with this current-status section or the current source code, inspect the implementation and the latest Build 8 integrity notes.
+
+---
+
 # Agent Context — Event Ticketing Capstone
 
 This file is the **central knowledge base** for any AI coding agent joining this project. It is the single source of truth for how the codebase is organized, how decisions were made, what is implemented vs planned, and how agents are expected to work.
@@ -249,10 +259,10 @@ Allowed moves (enforced by `assertTransition`):
 - `unpublishEvent(eventId)` → `INVALID_STATE` if already draft
 - `searchEvents(criteria, sortBy)` → published events only, filter + sort
 
-`createBookingService(repository, { charge })`:
-- `bookTickets({tierId, quantity, customerName, userId})` → published check, capacity check, reference uniqueness, `repository.createBooking`
-- `payBooking(reference, userId, {shouldDecline})` → idempotency chain, ownership, state transition, mock charge, `repository.updateBooking` to `paid`
-- `cancelBooking(reference, userId)` → ownership, `pending`-only check, release seats, `nextInLine`
+`createBookingService(repository, { charge, refund }, { waitlistService })`:
+- `bookTickets({tierId, quantity, customerName, userId})` → published check, capacity and active-offer reservation checks, reference uniqueness, `repository.createBooking`
+- `payBooking(reference, userId, {shouldDecline})` → ownership, repository-level payment claim, gateway charge with stable idempotency key, then payment-claim completion
+- `cancelBooking(reference, userId)` → ownership, server-side refund calculation, provider idempotency key, atomic booking transition + inventory release, and immediate FIFO waitlist offer when the waitlist service is injected
 
 ### Error handling (critical)
 - Every error leaves through `toErrorResponse` in `src/http/httpErrors.js` (single door).
@@ -273,7 +283,7 @@ Allowed moves (enforced by `assertTransition`):
 - **State machine as data:** `BookingState` + `TRANSITIONS` map in `src/domain/bookingStateMachine.js`; `assertTransition` is the single gate for all status changes.
 - **Single source of truth for validation:** `src/domain/validation.js` (extracted in AI-B4-05 to remove duplication between `inventory.js` and `eventService.js`).
 - **Single error door:** `toErrorResponse`; `src/http/httpErrors.js` is the only file that calls `new HttpError(`.
-- **Idempotency key:** `paymentChains` Map keyed by booking reference in `bookingService.js`.
+- **Idempotency:** payment claims are stored on the booking (`payment_in_progress`) and gateway calls receive stable booking-scoped idempotency keys. A real gateway must persist these keys provider-side.
 
 ### Key trade-offs & reasons
 - **In-memory Map repository now, SQLite later (Build 5):** Keeps builds 1–4 simple and testable; `node:sqlite` is experimental in Node 22/24 but available. Services are written repo-agnostic so the swap is contained.
@@ -284,11 +294,10 @@ Allowed moves (enforced by `assertTransition`):
 - **No external packages, no build step:** Deliberate for the course; `npm test` uses Node's built-in runner.
 
 ### Known limitations (current code)
-1. **Concurrency:** In-memory booking is not atomic — overselling possible under simultaneous requests (Build 5 addresses).
-2. **No persistence:** Data lost on restart (Build 5 adds SQLite + seed).
-3. **No auth beyond `x-user-id`:** No signup/login, no roles (Build 7).
-4. **No refunds, no waitlist-offer flow, no expiry, no check-in/QR:** Builds 8–9.
-5. **No `USER` table / `userId` foreign key enforcement yet:** bookings carry `userId` but there is no users repository.
+1. **Interrupted payment recovery:** a process crash during a gateway call can leave `payment_in_progress = 1`. Do not clear this flag blindly; a production payment integration needs provider-backed reconciliation before releasing the booking.
+2. **Gateway durability:** the mock gateway's idempotency store is process-local. A real payment provider must support durable idempotency keys and reconciliation.
+3. **Frontend build verification:** frontend dependencies must be installed with `npm ci --prefix client` before running `npm run client:build`.
+4. **Check-in / QR:** remains a later milestone; the state machine supports `paid → checked_in`, but the complete staff scan flow is not part of Build 8.
 
 ### Decisions recorded in `docs/ai-log.md`
 - Publish/unpublish a draft/already-published → `INVALID_STATE`.

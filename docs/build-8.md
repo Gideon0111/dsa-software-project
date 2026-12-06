@@ -112,3 +112,17 @@ rule from this prompt that you were unsure about.
 The Definition of done in [user-stories.md](user-stories.md) applies to every story in this build.
 
 [All milestones](milestones.md) · [Build 7](build-7.md) · [Build 9](build-9.md)
+
+## Post-implementation integrity hardening
+
+The initial Build 8 implementation was reviewed for concurrent requests and partial failures. The following safeguards are now part of the implementation:
+
+- Booking payment first acquires a repository-level `payment_in_progress` claim. The unpaid-booking expiry job cannot cancel a booking while a payment attempt owns that claim. Migration 3 adds the flag without deleting or rebuilding existing booking data.
+- Booking state transitions that release inventory use `transitionBookingAndReleaseSeats()`. SQLite performs the status compare-and-set and ticket-tier decrement in one `BEGIN IMMEDIATE` transaction; the memory repository performs the equivalent operation synchronously.
+- Paid cancellation sends a stable `booking:<reference>:refund` idempotency key to the payment gateway, then atomically transitions the booking and releases inventory. A production gateway adapter must forward this key to the provider's durable idempotency facility; the included mock only simulates this guarantee in-process.
+- Waitlist offer creation selects the FIFO entry, reserves the available seats through an active offer, and removes the queue entry in one repository operation. Offer acceptance changes the offer state and creates the booking in one transaction. Offer expiry is a conditional transition and only succeeds after its deadline.
+- Booking creation checks active waitlist reservations inside the repository as well as in the service, so an ordinary booking cannot consume a seat already promised by an active offer. Successful cancellation immediately asks the waitlist service to offer the released seats to the FIFO head.
+- FIFO ties use insertion order (`rowid` in SQLite and a monotonic sequence in memory) when timestamps match.
+- Payment claims are intentionally conservative: if a process terminates while a gateway request is in flight, the claim can remain set. A production payment integration should add provider-backed reconciliation for such interrupted attempts before launch.
+
+The hardening is covered by `test/build8-atomic-integrity.test.js`, including SQLite repository integration tests, concurrent expiry, payment-versus-expiry, concurrent refund/cancellation, FIFO offer reservation, acceptance, and offer expiry.

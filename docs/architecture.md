@@ -11,7 +11,7 @@ flowchart TD
     Services["Services<br/>src/services (Build 4)"] --> Rules
     Services --> Data
     Rules["Rules<br/>src/domain"]
-    Data["Data<br/>repositories (in memory now, SQLite in Build 5)"]
+    Data["Data<br/>repositories (SQLite production, memory test double)"]
 ```
 
 Calls only go downwards. Nothing in a lower layer imports from a higher one.
@@ -21,7 +21,7 @@ Calls only go downwards. Nothing in a lower layer imports from a higher one.
 - **Rules** are pure functions and plain data (validation, search, the booking state machine) with no I/O, no HTTP and no clock or database access of their own.
 - **Data** stores and loads records (a Map today, SQLite later) and contains no business decisions beyond keeping saved data consistent.
 
-**Where we are today:** Build 3 adds the Routes layer (router and server) and the booking state machine in Rules. `src/domain/inventory.js` still holds both rules and the in-memory store. It is split into services and repositories in Build 4. Until then, it uses the state machine for every booking status change.
+**Where we are today:** Builds 1–8 are implemented. HTTP routes call services; services use domain rules and injected repositories. SQLite is the production repository and the memory repository is the test double. Authentication, booking ownership, refunds, waitlist offers, and expiry are handled in the current services and routes.
 
 ## 2. Data model
 
@@ -156,3 +156,16 @@ A file is served only if both checks pass:
 2. **The real location is inside `public/`.** The file's real path, with symbolic links followed, must still be inside the real `public/` folder.
 
 Refused paths all get the same JSON 404, so an attacker learns nothing about what exists.
+
+
+## 4. Build 8 transaction boundaries
+
+The repository is responsible for operations that must not partially succeed:
+
+- `transitionBookingAndReleaseSeats()` changes a booking's state and decrements tier inventory in one SQLite transaction (or one synchronous memory-repository operation).
+- `claimBookingForPayment()` prevents maintenance from expiring a booking while a payment gateway request is in progress. `completePaymentAttempt()` either marks it paid or releases the claim after a failed attempt.
+- `offerNextWaitlistEntry()` creates an offer and removes the FIFO queue entry together.
+- `acceptWaitlistOfferAndCreateBooking()` accepts an active offer and converts its reserved seats into a booking together.
+- Normal booking creation accounts for active waitlist reservations inside the repository, not only in service-level checks.
+
+The mock gateway accepts stable idempotency keys. Production gateway adapters must forward those keys to the provider's durable idempotency mechanism. Interrupted payment claims require reconciliation; they must not be cleared blindly.

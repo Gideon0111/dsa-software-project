@@ -442,3 +442,23 @@
 
 ### Summary
 All Build 8 requirements (S09-S12) have been implemented with database-level atomic operations, transactional integrity, and full security hardening. 311/316 tests pass (98.4%).
+
+### Build 8 integrity follow-up — atomicity and concurrency correction
+
+The first post-Build-8 audit found that several earlier comments overstated the guarantees provided by the implementation: the SQLite `updateBooking()` path performed a read followed by an unconditional update; maintenance released seats before confirming the booking transition; cancellation refunded/released inventory before its compare-and-set; and waitlist offer creation/acceptance used multiple independent repository operations. The FIFO test also only asserted an HTTP 200 response and did not prove queue order.
+
+**Corrections applied:**
+- Added migration 3 for `bookings.payment_in_progress`, preserving existing booking rows. Payment now claims a pending booking before calling the gateway; maintenance cannot expire a claimed booking. Payment completion or failure clears the claim.
+- Added `transitionBookingAndReleaseSeats()` to both repositories. SQLite wraps the conditional booking transition and inventory decrement in one transaction; memory performs the equivalent operation without an asynchronous gap.
+- Made `updateBooking()` use a real conditional SQL update when an expected status is supplied.
+- Added stable payment and refund idempotency keys. The mock gateway deduplicates operations in-process; a production gateway must persist/forward those keys to its provider.
+- Added atomic `offerNextWaitlistEntry()` and `acceptWaitlistOfferAndCreateBooking()` repository operations. Expiry is conditional on the offer still being active and past its deadline.
+- Enforced active offer seat reservations inside repository booking creation, not only in service-level prechecks.
+- Enforced sold-out checks and duplicate-entry mapping at the SQLite waitlist write boundary.
+- Made FIFO deterministic for equal timestamps using SQLite row insertion order and a monotonic in-memory sequence.
+- Replaced the weak FIFO assertion with an actual first-attendee/remaining-queue assertion; added concurrency and SQLite integration tests.
+- Updated the React waitlist countdown to refresh while visible and disabled duplicate cancellation submissions.
+
+**Verification:** `npm test` — 332 passed, 0 failed, 66 suites. The frontend production build could not be verified in this environment because `npm ci --prefix client` timed out and Vite was unavailable (`vite: not found`). The local project should run `npm ci --prefix client` followed by `npm run client:build` when network/package installation is available.
+
+**Remaining production consideration:** the mock gateway's idempotency map is process-local. A real gateway must support durable provider-side idempotency and reconciliation of interrupted payment attempts. A payment claim may remain set after an abrupt process termination; it must not be cleared blindly because the provider may already have charged the attendee.
