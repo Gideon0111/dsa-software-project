@@ -105,6 +105,23 @@ export function applyMigrations(db) {
       throw error;
     }
   }
+
+  // Migration 3: durable payment claim prevents maintenance expiry racing a
+  // gateway charge. Existing booking data is preserved.
+  if (getSchemaVersion(db) < 3) {
+    const bookingCols = db.prepare("PRAGMA table_info(bookings)").all().map((row) => row.name);
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!bookingCols.includes("payment_in_progress")) {
+        db.exec("ALTER TABLE bookings ADD COLUMN payment_in_progress INTEGER NOT NULL DEFAULT 0 CHECK (payment_in_progress IN (0, 1))");
+      }
+      setSchemaVersion(db, 3);
+      db.exec("COMMIT");
+    } catch (error) {
+      try { db.exec("ROLLBACK"); } catch {}
+      throw error;
+    }
+  }
 }
 //Open the default database and apply the schema. Convenience entry point used by the repository and the seed script.
 export function createConnection(dbPath) {

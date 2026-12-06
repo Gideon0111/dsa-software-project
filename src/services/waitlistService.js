@@ -1,7 +1,6 @@
 import { DomainError, ErrorCode } from "../domain/errors.js";
-import { BookingState } from "../domain/bookingStateMachine.js";
 import { clock } from "../lib/clock.js";
-import { newId, newReference, normalizeReference } from "../domain/ids.js";
+import { newReference, normalizeReference } from "../domain/ids.js";
 import { requireText, requireInteger } from "../domain/validation.js";
 
 // Offer duration in milliseconds (10 minutes).
@@ -78,7 +77,7 @@ export function createWaitlistService(repository) {
     // Check expiry using the controllable clock.
     const now = clock.now();
     if (new Date(offer.expiresAt).getTime() <= now) {
-      await repository.expireWaitlistOffer(offerId);
+      await repository.expireWaitlistOffer(offerId, now);
       throw new DomainError(
         ErrorCode.OFFER_EXPIRED,
         "This offer has expired and cannot be accepted",
@@ -86,79 +85,29 @@ export function createWaitlistService(repository) {
       );
     }
 
-    // Accept the offer: create the booking FIRST, then mark the offer accepted.
-    // If booking creation fails, the offer stays "offered" and can be retried.
-    const tier = await repository.getTier(offer.tierId);
-    const entries = await repository.getWaitlistEntries(offer.tierId);
-    const entry = entries.find((e) => e.userId === userId);
-
-    const customerName = entry ? entry.name : "Waitlist attendee";
     const reference = normalizeReference(newReference());
-
-    const booking = await repository.createBooking({
+    const accepted = await repository.acceptWaitlistOfferAndCreateBooking({
+      offerId,
       reference,
-      eventId: tier.eventId,
-      tierId: offer.tierId,
-      customerName,
-      quantity: offer.quantity,
-      totalCents: tier.priceCents * offer.quantity,
-      userId,
+      customerName: "Waitlist attendee",
+      now,
     });
-
-    // Booking created successfully: now accept the offer.
-    const accepted = await repository.acceptWaitlistOffer(offerId);
     if (!accepted) {
-      // The offer was already accepted or expired. We still created a booking,
-      // which is a duplicate seat allocation. Clean up by cancelling the booking.
-      try {
-        await repository.updateBooking(reference, { status: BookingState.CANCELLED });
-      } catch { /* ignore cleanup errors */ }
       throw new DomainError(
         ErrorCode.OFFER_EXPIRED,
         "This offer has already been accepted or expired",
         { offerId },
       );
     }
-
-    // Remove the waitlist entry since the attendee now has a booking.
-    if (entry && repository.deleteWaitlistEntry) {
-      await repository.deleteWaitlistEntry(entry.id);
-    }
-
-    return { booking, offer: accepted };
+    return accepted;
   }
 
   async function createOfferForNext(tierId) {
-    const entries = await repository.getWaitlistEntries(tierId);
-    if (entries.length === 0) return null;
-
-    const tier = await repository.getTier(tierId);
-
-    // Check if seats are actually available before making an offer.
-    // Active offers already hold seats; only offer if there's real availability.
-    const heldSeats = await repository.getActiveOfferSeats(tierId);
-    const available = tier.capacity - tier.sold - heldSeats;
-    if (available <= 0) return null;
-
-    const next = entries[0];
     const now = clock.now();
     const expiresAt = new Date(now + OFFER_DURATION_MS).toISOString();
-
-    // Create the offer FIRST, then remove the waitlist entry.
-    // If offer creation fails, the entry is preserved and can be retried.
-    const offer = await repository.createWaitlistOffer({
-      tierId,
-      userId: next.userId,
-      quantity: next.quantity,
-      expiresAt,
-    });
-
-    // Only remove the entry after the offer is guaranteed to exist.
-    if (repository.deleteWaitlistEntry) {
-      await repository.deleteWaitlistEntry(next.id);
-    }
-
-    return { offer, nextInLine: next };
+    // Selection, reservation and queue removal happen in one repository
+    // transaction so concurrent maintenance workers cannot offer the same entry.
+    return repository.offerNextWaitlistEntry(tierId, expiresAt);
   }
 
   async function expireOffers(tierId) {
@@ -171,7 +120,7 @@ export function createWaitlistService(repository) {
 
       // Conditional status transition: expireWaitlistOffer only succeeds if
       // the offer is still "offered". Under concurrency, only one caller wins.
-      const expiredOffer = await repository.expireWaitlistOffer(offer.id);
+      const expiredOffer = await repository.expireWaitlistOffer(offer.id, now);
       if (!expiredOffer || expiredOffer.status !== "expired") continue;
 
       results.push(offer);

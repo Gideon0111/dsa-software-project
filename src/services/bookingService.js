@@ -7,15 +7,12 @@ import { EventStatus } from "../domain/inventory.js";
 import { newReference, normalizeReference } from "../domain/ids.js";
 import { requireText, requireInteger } from "../domain/validation.js";
 
-export function createBookingService(repository, paymentGateway) {
+export function createBookingService(repository, paymentGateway, { waitlistService } = {}) {
   const MIN_TICKETS = 1;
   const MAX_TICKETS = 10;
   const MAX_REFERENCE_ATTEMPTS = 10;
 
-  // In-flight payments keyed by booking reference. Guarantees that two
-  // simultaneous pay requests for the same booking charge the card at most
-  // once (payment idempotency).
-  const paymentChains = new Map();
+  const BOOKING_HOLD_MS = 10 * 60 * 1000;
 
   async function bookTickets({ tierId, quantity, customerName, userId }) {
     const buyer = requireText(customerName, "customerName");
@@ -75,79 +72,45 @@ export function createBookingService(repository, paymentGateway) {
 
   async function payBooking(reference, userId, { shouldDecline = false } = {}) {
     const ref = normalizeReference(reference);
-
-    // If a payment for this reference is already in flight, wait for it to
-    // finish, then re-check. If it succeeded the booking is now PAID and we
-    // must not charge again (idempotency).
-    const previous = paymentChains.get(ref);
-    if (previous) {
-      await previous;
-      const current = await repository.getBooking(ref);
-      if (current.status === BookingState.PAID) {
-        throw new DomainError(
-          ErrorCode.INVALID_TRANSITION,
-          "The booking is already paid",
-          { reference: ref },
-        );
-      }}
-
     const booking = await repository.getBooking(ref);
     assertOwnership(booking, userId);
 
-    // If the booking is pending and has expired, reject payment with BOOKING_EXPIRED.
-    // The maintenance job is responsible for cancelling expired bookings and releasing seats.
-    if (booking.status === BookingState.PENDING && booking.expiresAt && clock.now() > booking.expiresAt) {
-      throw new DomainError(
-        ErrorCode.BOOKING_EXPIRED,
-        "This booking has expired and its seats have been released. Please book again.",
-        { reference: ref },
-      );
-    }
-
-    if (booking.status === BookingState.PAID) {
-      throw new DomainError(
-        ErrorCode.INVALID_TRANSITION,
-        "The booking is already paid",
-        { reference: ref },
-      );
-    }
-    assertTransition(booking.status, BookingState.PAID);
-
-    let resolveChain;
-    const chain = new Promise((resolve) => (resolveChain = resolve));
-    paymentChains.set(ref, chain);
-
+    // The repository atomically claims the pending booking before the external
+    // gateway call. Maintenance can expire only unclaimed pending bookings.
+    await repository.claimBookingForPayment(ref, clock.now(), BOOKING_HOLD_MS);
     try {
-      const result = await paymentGateway.charge(booking.totalCents, { shouldDecline });
+      const result = await paymentGateway.charge(booking.totalCents, {
+        shouldDecline,
+        idempotencyKey: `booking:${ref}:charge`,
+      });
       if (!result.ok) {
-
+        await repository.completePaymentAttempt(ref, false);
         throw new DomainError(
           ErrorCode.PAYMENT_DECLINED,
           "Your mock card was declined. The booking stays pending and you can try again.",
           { reference: ref, declineCode: result.declineCode },
         );
       }
-
-      return repository.updateBooking(ref, { status: BookingState.PAID });
-    } finally {
-      resolveChain();
-      if (paymentChains.get(ref) === chain) {
-        paymentChains.delete(ref);
+      return await repository.completePaymentAttempt(ref, true);
+    } catch (error) {
+      // A failed/uncertain gateway call releases the claim. The stable gateway
+      // idempotency key makes a retry safe if the provider already processed it.
+      const current = await repository.getBooking(ref);
+      if (current.status === BookingState.PENDING && current.paymentInProgress) {
+        await repository.completePaymentAttempt(ref, false);
       }
+      throw error;
     }
   }
 
   async function cancelBooking(reference, userId) {
     const ref = normalizeReference(reference);
     const booking = await repository.getBooking(ref);
-
     assertOwnership(booking, userId);
 
     const tier = await repository.getTier(booking.tierId);
     const event = await repository.getEvent(tier.eventId);
-
-    // Determine the target status and refund amount before mutating anything.
-    let targetStatus;
+    let targetStatus = BookingState.CANCELLED;
     let refundAmountCents = 0;
 
     if (booking.status === BookingState.PAID) {
@@ -156,43 +119,40 @@ export function createBookingService(repository, paymentGateway) {
         startsAt: event.startsAt,
         now: clock.now(),
       });
-      targetStatus = refundAmountCents > 0 ? BookingState.REFUNDED : BookingState.CANCELLED;
-    } else {
-      targetStatus = BookingState.CANCELLED;
+      if (refundAmountCents > 0) targetStatus = BookingState.REFUNDED;
     }
-
-    // Compare-and-set: assertTransition rejects cancelling an already-cancelled
-    // or refunded booking (both are final states), preventing double seat release
-    // and double refunds.
     assertTransition(booking.status, targetStatus);
 
-    // Process the refund through the mock payment gateway.
-    // The gateway's refund is idempotent (same amount, same result), and the
-    // compare-and-set on the booking status below guarantees we never refund
-    // the same booking twice even under concurrency.
+    // The payment provider must honour this stable idempotency key. This makes
+    // retries safe if the refund succeeds but the local database commit fails.
     if (refundAmountCents > 0) {
-      await paymentGateway.refund(refundAmountCents);
+      const refundResult = await paymentGateway.refund(refundAmountCents, {
+        idempotencyKey: `booking:${ref}:refund`,
+      });
+      if (!refundResult?.ok) {
+        throw new DomainError(ErrorCode.INVALID_STATE, "The refund provider did not confirm the refund", { reference: ref });
+      }
     }
 
-    // Release seats exactly once: atomic compare-and-set decrement on the tier.
-    await repository.releaseSeats(booking.tierId, booking.quantity);
-
-    // Compare-and-set on the booking status: only transition if the booking is
-    // still in the state we observed. This prevents double cancellation under
-    // concurrent requests.
-    const updated = await repository.updateBooking(
+    // Status transition and seat release are one repository transaction/CAS.
+    const updated = await repository.transitionBookingAndReleaseSeats(
       ref,
-      { status: targetStatus, cancelledAt: new Date().toISOString() },
+      { status: targetStatus, cancelledAt: new Date(clock.now()).toISOString() },
       booking.status,
     );
-
+    const updatedTier = await repository.getTier(booking.tierId);
+    // A cancellation is also an inventory release: immediately offer the
+    // released seats to the FIFO head when the waitlist service is configured.
+    const nextOffer = waitlistService
+      ? await waitlistService.createOfferForNext(booking.tierId)
+      : null;
     const nextInLine = await repository.peekWaitlist(booking.tierId);
-
     return {
       booking: updated,
       refundAmountCents,
-      seatsAvailable: tier.capacity - (tier.sold - booking.quantity),
+      seatsAvailable: updatedTier.capacity - updatedTier.sold,
       nextInLine: nextInLine ? { ...nextInLine } : null,
+      nextOffer: nextOffer ? { offerId: nextOffer.offer.id, userId: nextOffer.offer.userId } : null,
     };
   }
 

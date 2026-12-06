@@ -46,7 +46,8 @@ CREATE TABLE IF NOT EXISTS bookings (
   total_cents  INTEGER NOT NULL CHECK (total_cents >= 0),
   status       TEXT NOT NULL CHECK (status IN ('pending', 'paid', 'cancelled', 'refunded', 'checked_in')),
   created_at   TEXT NOT NULL,   
-  cancelled_at TEXT             
+  cancelled_at TEXT,
+  payment_in_progress INTEGER NOT NULL DEFAULT 0 CHECK (payment_in_progress IN (0, 1))
 );
 
 -- Helpful read index for the booking look-up flow used by services.

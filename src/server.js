@@ -30,9 +30,9 @@ if (!process.env.TOKEN_SECRET || process.env.TOKEN_SECRET.length < 16) {
 
 const repository = createSqliteRepository(process.env.TICKETING_DB_PATH || DEFAULT_DB_PATH);
 const eventService = createEventService(repository);
-const bookingService = createBookingService(repository, { charge, refund });
-const authService = createAuthService(repository);
 const waitlistService = createWaitlistService(repository);
+const bookingService = createBookingService(repository, { charge, refund }, { waitlistService });
+const authService = createAuthService(repository);
 
 const maintenanceJob = createMaintenanceJob({ repository, waitlistService });
 // Run maintenance every 60 seconds.

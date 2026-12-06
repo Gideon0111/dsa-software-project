@@ -79,9 +79,9 @@ export function makeRequest(port) {
 export async function startTestServer() {
   const repository = createMemoryRepository();
   const eventService = createEventService(repository);
-  const bookingService = createBookingService(repository, { charge, refund });
-  const authService = createAuthService(repository);
   const waitlistService = createWaitlistService(repository);
+  const bookingService = createBookingService(repository, { charge, refund }, { waitlistService });
+  const authService = createAuthService(repository);
 
   const app = createApp({
     publicDir: "/tmp",
@@ -100,6 +100,8 @@ export async function startTestServer() {
     app,
     port,
     json,
+    repository,
+    waitlistService,
     async stop() {
       app.closeAllConnections();
       await new Promise((resolve) => app.close(resolve));
