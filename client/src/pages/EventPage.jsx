@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 
-import { getEvent, createBooking, ApiError } from "../services/api.js";
+import { getEvent, createBooking, joinWaitlist, listMyWaitlistOffers, acceptWaitlistOffer, ApiError } from "../services/api.js";
 import { formatCurrency } from "../utils/formatCurrency.js";
 import Loading from "../components/Loading.jsx";
 import ErrorMessage from "../components/ErrorMessage.jsx";
@@ -18,6 +18,9 @@ export default function EventPage({ eventId, navigate }) {
   const [attendeeName, setAttendeeName] = useState("");
   const [selectedTier, setSelectedTier] = useState(null);
   const [quantity, setQuantity] = useState(1);
+  const [waitlistLoading, setWaitlistLoading] = useState(false);
+  const [waitlistError, setWaitlistError] = useState(null);
+  const [waitlistSuccess, setWaitlistSuccess] = useState(null);
 
   useEffect(() => {
     loadEvent();
@@ -107,8 +110,58 @@ export default function EventPage({ eventId, navigate }) {
                     </div>
                     <div className="tier-actions">
                       {soldOut ? (
-                        <span className="tier-soldout">Sold out</span>
-                      ) : (
+                        <>
+                          <span className="tier-soldout">Sold out</span>
+                          {isAuthenticated && (
+                            <button
+                              type="button"
+                              className="secondary"
+                              style={{ marginLeft: "0.5rem" }}
+                              disabled={waitlistLoading}
+                              onClick={async () => {
+                                setWaitlistError(null);
+                                setWaitlistSuccess(null);
+
+                                if (!attendeeName || attendeeName.trim() === "") {
+                                  setWaitlistError("Please enter your name before joining the waitlist.");
+                                  return;
+                                }
+
+                                const qty = 1;
+                                if (!Number.isInteger(qty) || qty < 1 || qty > 10) {
+                                  setWaitlistError("Invalid quantity.");
+                                  return;
+                                }
+
+                                setWaitlistLoading(true);
+                                try {
+                                  await joinWaitlist(tier.id, attendeeName.trim(), qty);
+                                  setWaitlistSuccess("Joined the waitlist for " + tier.name + ". You will be offered a seat if one becomes available.");
+                                  setSelectedTier(null);
+                                } catch (err) {
+                                  if (err instanceof ApiError) {
+                                    if (err.code === "NOT_SOLD_OUT") {
+                                      setWaitlistError("This tier still has seats available — book directly instead.");
+                                    } else if (err.code === "ALREADY_ON_WAITLIST") {
+                                      setWaitlistError("You are already on the waitlist for this tier.");
+                                    } else if (err.code === "UNAUTHENTICATED") {
+                                      setWaitlistError("Please log in to join the waitlist.");
+                                    } else {
+                                      setWaitlistError(err.message || "Unable to join the waitlist. Try again.");
+                                    }
+                                  } else {
+                                    setWaitlistError(err.message || "Unable to join the waitlist. Try again.");
+                                  }
+                                } finally {
+                                  setWaitlistLoading(false);
+                                }
+                              }}
+                            >
+                              {waitlistLoading ? "Joining…" : "Join waitlist"}
+                            </button>
+                            )}
+                          </>
+                        ) : (
                         <div className="quantity-group">
                           <label htmlFor={`qty-${tier.id}`}>Quantity</label>
                           <input
@@ -142,6 +195,9 @@ export default function EventPage({ eventId, navigate }) {
             </div>
 
             {bookError && <div className="message error">{bookError}</div>}
+            {waitlistError && <div className="message error">{waitlistError}</div>}
+            {waitlistSuccess && <div className="message success">{waitlistSuccess}</div>}
+            {isAuthenticated && <WaitlistOffers user={user} />}
           </>
         )}
       </section>
@@ -210,4 +266,83 @@ export default function EventPage({ eventId, navigate }) {
       setBookError(err.message || "Unable to create booking. Try again.");
     }
   }
+}
+// WaitlistOffers component for displaying active waitlist offers
+function WaitlistOffers({ user }) {
+  const [offers, setOffers] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [offerError, setOfferError] = useState(null)
+  const [accepting, setAccepting] = useState(new Set())
+
+  useEffect(() => {
+    loadOffers()
+  }, [])
+
+  async function loadOffers() {
+    setLoading(true)
+    setOfferError(null)
+    try {
+      const response = await listMyWaitlistOffers()
+      setOffers(response.offers || [])
+    } catch (err) {
+      setOfferError(err.message || "Unable to load waitlist offers.")
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function handleAccept(offerId) {
+    if (accepting.has(offerId)) return
+    setAccepting((prev) => new Set(prev).add(offerId))
+    try {
+      await acceptWaitlistOffer(offerId)
+      setOfferError(null)
+      loadOffers()
+    } catch (err) {
+      setOfferError(err.message || "Unable to accept offer. Try again.")
+    } finally {
+      setAccepting((prev) => { const next = new Set(prev); next.delete(offerId); return next; })
+    }
+  }
+
+  if (loading) return <div>Loading waitlist offers…</div>
+  if (offerError) return <div className="message error">{offerError}</div>
+
+  const now = Date.now()
+  const activeOffers = offers.filter((o) => o.status === "offered" && new Date(o.expiresAt).getTime() > now)
+  if (activeOffers.length === 0) return null
+
+  return (
+    <div className="waitlist-section" style={{ marginTop: "1rem", paddingTop: "1rem", borderTop: "1px solid #e2e8f0" }}>
+      <h4>Your waitlist offers</h4>
+      {activeOffers.map((offer) => {
+        const expiresAt = new Date(offer.expiresAt)
+        const ms = expiresAt.getTime() - now
+        const mins = Math.ceil(ms / 60000)
+        const buttonDisabled = ms <= 0
+
+        return (
+          <div key={offer.id} style={{ marginBottom: "0.5rem" }}>
+            <span>Offer for {offer.quantity} ticket{offer.quantity > 1 ? "s" : ""}</span>
+            <span style={{ marginLeft: "1rem", fontSize: "0.85rem" }}>{mins} minute{offer.quantity > 1 ? "s" : ""} remaining</span>
+            {buttonDisabled && <span className="error">Expired</span>}
+            {!buttonDisabled && (
+              <button
+                type="button"
+                className="secondary"
+                disabled={accepting.has(offer.id)}
+                style={{ marginLeft: "1rem", fontSize: "0.85rem" }}
+                onClick={() => handleAccept(offer.id)}
+              >
+                {accepting.has(offer.id) ? "Accepting…" : "Accept"}
+              </button>
+            )}
+          </div>
+        )
+      })}
+      {activeOffers.length > 0 && (
+        <small>Offers are held for 10 minutes. If expired, the seat passes to the next person in line.</small>
+      )}
+    </div>
+  )
 }

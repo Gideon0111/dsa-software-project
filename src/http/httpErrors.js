@@ -55,6 +55,11 @@ export const DOMAIN_STATUS = Object.freeze({
   [ErrorCode.FORBIDDEN]: 403,
   [ErrorCode.EMAIL_TAKEN]: 409,
   [ErrorCode.INVALID_CREDENTIALS]: 401,
+  [ErrorCode.EVENT_STARTED]: 409,
+  [ErrorCode.NOT_SOLD_OUT]: 409,
+  [ErrorCode.ALREADY_ON_WAITLIST]: 409,
+  [ErrorCode.OFFER_EXPIRED]: 409,
+  [ErrorCode.BOOKING_EXPIRED]: 409,
 });
 
 const errorBody = (code, message) => ({ error: { code, message } });

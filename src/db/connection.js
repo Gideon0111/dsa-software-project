@@ -77,6 +77,34 @@ export function applyMigrations(db) {
       throw error;
     }
   }
+
+  // ── Migration 2: waitlist tables (Build 8) ──
+  if (version < 2) {
+    const __dirname = path.dirname(fileURLToPath(import.meta.url));
+    const schemaSql = fs.readFileSync(path.join(__dirname, "..", "db", "schema.sql"), "utf8");
+
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const statements = schemaSql
+        .split("\n")
+        .map((line) => {
+          const commentIdx = line.indexOf("--");
+          return commentIdx === -1 ? line : line.slice(0, commentIdx);
+        })
+        .join("\n")
+        .split(";")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const statement of statements) {
+        db.exec(statement);
+      }
+      setSchemaVersion(db, 2);
+      db.exec("COMMIT");
+    } catch (error) {
+      try { db.exec("ROLLBACK"); } catch { /* ignore rollback errors */ }
+      throw error;
+    }
+  }
 }
 //Open the default database and apply the schema. Convenience entry point used by the repository and the seed script.
 export function createConnection(dbPath) {

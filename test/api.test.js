@@ -496,7 +496,7 @@ describe("Build 4 API", () => {
       assert.equal(res.body.error.code, "INVALID_TRANSITION");
     });
 
-    test("rejects cancelling a paid booking with INVALID_TRANSITION", async () => {
+    test("cancels a paid booking and issues a refund", async () => {
       const { event, tier } = await seedPublishedEvent(json, "user-6", {
         title: "Paid Cancel Event",
         startsAt: "2028-05-01T19:00:00Z",
@@ -510,8 +510,9 @@ describe("Build 4 API", () => {
         method: "POST",
         headers: authHeaders("user-6"),
       });
-      assert.equal(res.status, 409);
-      assert.equal(res.body.error.code, "INVALID_TRANSITION");
+      assert.equal(res.status, 200);
+      assert.equal(res.body.booking.status, "refunded");
+      assert.equal(res.body.refundAmountCents, booking.totalCents);
     });
 
     test("rejects cancelling an unknown booking with NOT_FOUND", async () => {

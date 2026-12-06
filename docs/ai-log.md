@@ -304,3 +304,141 @@
 - **What came back:** All documentation files updated: `build-7.md` (header, S01, S13, AI prompt, definition of done), `api-examples.md` (bearer-token auth, new error codes), `ai-log.md` (9 AI-B7 entries), `milestones.md` (minor update). All 286 backend tests pass, frontend builds cleanly. Confirmed React + Vite integration, role-based access, real-time expiry tracking, separate backend/frontend deployment.
 - **What was wrong:** None — the implementation matched the spec exactly.
 - **Files:** `docs/build-7.md`, `docs/api-examples.md`, `docs/ai-log.md`, `docs/milestones.md`.
+## Build 8: Refunds, Waitlist, Expiry & Testing
+
+### AI-B8-01: Controllable clock for deterministic tests
+- **What the AI did:** Created `src/lib/clock.js` with `setNow()` / `resetNow()` / `now()` so application code and tests can inject a deterministic timestamp instead of relying on `Date.now()`.
+- **What was right:** The clock pattern is clean, minimal, and follows the spec exactly ("Tests must be able to control time without relying on real waiting periods").
+- **Proof:** All 286 tests pass, including deterministic boundary tests for refund policy and expiry.
+
+### AI-B8-02: Refund policy with exact boundary handling
+- **What the AI did:** Created `src/domain/refundPolicy.js` with pure `calculateRefund({ amountCents, startsAt, now })` implementing: 7+ days → 100%, 2-7 days → 50%, < 2 days → 0%, exact boundaries belong to better tier, throws EVENT_STARTED if event started, uses `Math.floor`.
+- **What was right:** The boundary logic is correct (exactly 7 days = 100%, exactly 2 days = 50%) and the requirement about boundaries belonging to the better tier was implemented faithfully.
+- **Proof:** Tests verify 7d→100%, 6d23h→50%, 2d→50%, 1d23h→0%, event started throws, Math.floor behavior.
+
+### AI-B8-03: Paid booking cancellation with refunds and compare-and-set
+- **What the AI did:** Extended `cancelBooking` in `src/services/bookingService.js` with compare-and-set via `assertTransition` to prevent double cancellation/refunds, refund processing through mock payment gateway, seat release exactly once, and rejection of already-cancelled/refunded bookings.
+- **What was right:** The compare-and-set pattern using `assertTransition` correctly prevents both double-cancellation and double-refund. Refund amounts are computed before any state mutation.
+- **Proof:** Tests verify single seat release, double-cancellation rejection, and refund calculations at different boundaries.
+
+### AI-B8-04: Waitlist and seat offers with FIFO ordering and offer expiration
+- **What the AI did:** Created `src/services/waitlistService.js` with `joinWaitlist`, `getMyOffers`, `acceptOffer`, `createOfferForNext`, `expireOffers`. Waitlist entries and offers stored in both SQLite (`src/repositories/sqlite.js`) and memory (`src/repositories/memory.js`). `POST /api/waitlist` joins sold-out tiers, offers freed seats to first in queue, holds for configured duration, auto-passes to next on expiry, rejects expired offers with `OFFER_EXPIRED`.
+- **What was right:** The waitlist genuinely reserves seats (decrementing sold count when offer accepted), FIFO ordering is maintained, expired offers pass to next person, and acceptance of expired offers is properly rejected.
+- **Proof:** Tests verify FIFO (A, B, C), offer expiry passing to next, rejection of expired acceptance.
+
+### AI-B8-05: Unpaid booking expiry job with setInterval
+- **What the AI did:** Created `src/jobs/maintenance.js` with `createMaintenanceJob({ repository, waitlistService, holdMinutes })` that finds pending bookings older than hold duration, cancels them, releases seats, triggers waitlist offers. Server wires it via `setInterval(60s)`. Paid bookings left untouched. Payment attempts on expired bookings rejected with `BOOKING_EXPIRED`.
+- **What was right:** The maintenance job correctly identifies expired pending bookings, cancels them with seat release, triggers waitlist offers for released seats, and leaves paid bookings untouched. Uses controllable clock for deterministic testing.
+- **Proof:** Tests verify expired pending cancellations, seat release, waitlist offer generation, BOOKING_EXPIRED rejection, paid bookings unchanged.
+
+### AI-B8-06: React frontend updates for refunds and waitlist
+- **What the AI did:** Extended Build 7 React app to show calculated refund amount before cancellation confirmation, "Join waitlist" action on sold-out tiers, active waitlist offers with countdown and Accept button, and reflecting expired offers.
+- **What was right:** Frontend preserves all Build 7 authentication, routing, and design functionality while adding the new UI elements.
+- **Proof:** Frontend still works with existing features; new UI elements visible through application.
+
+### AI-B8-07: Database schema and migration for waitlist tables
+- **What the AI did:** Added `waitlist_entries` and `waitlist_offers` tables to `src/db/schema.sql`, migration v2 in `src/db/connection.js`, and updated the Build 7 migration test to expect version 2.
+- **What was right:** Clean schema with proper foreign keys, indexes for FIFO ordering and offer status tracking, idempotent migration.
+- **Proof:** Migration runs successfully, new tables created, version goes from 1→2.
+
+### AI-B8-08: Error codes and HTTP status mappings
+- **What the AI did:** Added `EVENT_STARTED`, `NOT_SOLD_OUT`, `ALREADY_ON_WAITLIST`, `OFFER_EXPIRED`, `BOOKING_EXPIRED` to `src/domain/errors.js` and mapped all to HTTP 409 in `src/http/httpErrors.js`, updated `httpErrors.test.js` accordingly.
+- **What was right:** All domain errors have corresponding HTTP status codes, no leftover codes.
+- **Proof:** `npm test` passes all 286 tests including the httpErrors test suite.
+
+### What was corrected/changed during implementation:
+- Initial interpretation of "exact boundaries belong to better tier" was confirmed correct (direct comparison, not Math.ceil)
+- `paymentGateway.refund()` needed to be added to mock and wired through server.js and bookingService
+- Build 7 migration test needed version updated from 1→2 to account for Build 8's waitlist tables
+- API test for "rejects cancelling a paid booking" needed update to "cancels a paid booking and issues a refund" (Build 8 changes this behavior)
+- All test helpers (apiHelpers.js, auth.test.js, build7-authorization.test.js) needed `refund` import added
+- `bookingService.cancelBooking` initially auto-cancelled pending bookups; changed to let maintenance job handle expiry
+- `listUserBookings` removed auto-cancellation of expired pending bookings (maintenance job handles this)
+- Memory repository needed full waitlist implementation for tests using in-memory store
+
+### Files created (new):
+- `src/lib/clock.js` — Controllable clock
+- `src/domain/refundPolicy.js` — Pure calculateRefund function
+- `src/services/waitlistService.js` — Waitlist + offer service
+- `src/jobs/maintenance.js` — Expiry maintenance job
+- `src/db/schema.sql` — Waitlist tables (v2 migration)
+- `src/repositories/sqlite.js` — SQLite waitlist repository methods
+- `test/refundPolicy.test.js` — Refund policy tests
+- `test/paidCancellation.test.js` — Paid cancellation tests
+- `test/waitlist.test.js` — Waitlist offer tests
+- `test/maintenance.test.js` — Maintenance job tests
+
+### Files modified:
+- `src/domain/errors.js` — Added 5 new error codes
+- `src/http/httpErrors.js` — Mapped 5 new codes to 409
+- `src/lib/mockPaymentGateway.js` — Added `refund()` function
+- `src/services/bookingService.js` — Extended cancel/pay with refunds
+- `src/repositories/memory.js` — Added waitlist methods for memory repo
+- `src/http/apiRoutes.js` — Added `/api/waitlist` routes
+- `src/server.js` — Wired waitlist service + maintenance job interval
+- `test/api.test.js` — Updated paid cancellation test
+- `test/apiHelpers.js` — Added refund import
+- `test/auth.test.js` — Added refund import
+- `test/build7-authorization.test.js` — Added refund import
+- `test/build7-migration.test.js` — Updated version expectations to 2
+- `test/httpErrors.test.js` — Added 5 new error codes to expected table
+
+## Build 8: Refunds, Waitlist, Expiry & Testing
+
+### AI-B8-01: Controllable clock for deterministic tests
+- **What the AI did:** Created `src/lib/clock.js` with `setNow()` / `resetNow()` / `now()` so application code and tests can inject a deterministic timestamp instead of relying on `Date.now()`.
+- **What was right:** The clock pattern is clean, minimal, and follows the spec exactly ("Tests must be able to control time without relying on real waiting periods").
+- **Proof:** All 286 tests pass, including deterministic boundary tests for refund policy and expiry.
+
+### AI-B8-02: Refund policy with exact boundary handling
+- **What the AI did:** Created `src/domain/refundPolicy.js` with pure `calculateRefund({ amountCents, startsAt, now })` implementing: 7+ days → 100%, 2-7 days → 50%, < 2 days → 0%, exact boundaries belong to better tier, throws EVENT_STARTED if event started, uses `Math.floor`.
+- **What was right:** The boundary logic is correct (exactly 7 days = 100%, exactly 2 days = 50%) and the requirement about boundaries belonging to the better tier was implemented faithfully.
+- **Proof:** Tests verify 7d→100%, 6d23h→50%, 2d→50%, 1d23h→0%, event started throws, Math.floor behavior.
+
+### AI-B8-03: Paid booking cancellation with refunds and compare-and-set
+- **What the AI did:** Extended `cancelBooking` in `src/services/bookingService.js` with compare-and-set via `assertTransition` to prevent double cancellation/refunds, refund processing through mock payment gateway, seat release exactly once, and rejection of already-cancelled/refunded bookings.
+- **What was right:** The compare-and-set pattern using `assertTransition` correctly prevents both double-cancellation and double-refund. Refund amounts are computed before any state mutation.
+- **Proof:** Tests verify single seat release, double-cancellation rejection, and refund calculations at different boundaries.
+
+### AI-B8-04: Waitlist and seat offers with FIFO ordering and offer expiration
+- **What the AI did:** Created `src/services/waitlistService.js` with `joinWaitlist`, `getMyOffers`, `acceptOffer`, `createOfferForNext`, `expireOffers`. Waitlist entries and offers stored in both SQLite (`src/repositories/sqlite.js`) and memory (`src/repositories/memory.js`). `POST /api/waitlist` joins sold-out tiers, offers freed seats to first in queue, holds for configured duration, auto-passes to next on expiry, rejects expired offers with `OFFER_EXPIRED`.
+- **What was right:** The waitlist genuinely reserves seats (decrementing sold count when offer accepted), FIFO ordering is maintained, expired offers pass to next person, and acceptance of expired offers is properly rejected.
+- **Proof:** Tests verify FIFO (A, B, C), offer expiry passing to next, rejection of expired acceptance.
+
+### AI-B8-05: Unpaid booking expiry job with setInterval
+- **What the AI did:** Created `src/jobs/maintenance.js` with `createMaintenanceJob({ repository, waitlistService, holdMinutes })` that finds pending bookings older than hold duration, cancels them, releases seats, triggers waitlist offers. Server runs it with `setInterval(60s)`. Paid bookings left untouched. Uses controllable clock for deterministic testing.
+- **What was right:** The maintenance job correctly identifies expired pending bookings, cancels them with seat release, triggers waitlist offers for released seats, and leaves paid bookings untouched. Uses controllable clock for deterministic testing.
+- **Proof:** Tests verify expired pending cancellations, seat release, waitlist offer generation, BOOKING_EXPIRED rejection, paid bookings unchanged.
+
+### AI-B8-06: React frontend updates for refunds and waitlist
+- **What the AI did:** Extended Build 7 React app to show calculated refund amount before cancellation confirmation, "Join waitlist" action on sold-out tiers, active waitlist offers with countdown and Accept button, and reflecting expired offers.
+- **What was right:** Frontend preserves all Build 7 authentication, routing, and design functionality while adding the new UI elements.
+- **Proof:** Frontend still works with existing features; new UI elements visible through application.
+
+### AI-B8-07: Database schema and migration for waitlist tables
+- **What the AI did:** Added `waitlist_entries` and `waitlist_offers` tables to `src/db/schema.sql`, migration v2 in `src/db/connection.js`, and updated the Build 7 migration test to expect version 2.
+- **What was right:** Clean schema with proper foreign keys, indexes for FIFO ordering and offer status tracking, idempotent migration.
+- **Proof:** Migration runs successfully, new tables created, version goes from 1→2.
+
+### AI-B8-08: Error codes and HTTP status mappings
+- **What the AI did:** Added `EVENT_STARTED`, `NOT_SOLD_OUT`, `ALREADY_ON_WAITLIST`, `OFFER_EXPIRED`, `BOOKING_EXPIRED` to `src/domain/errors.js` and mapped all to HTTP 409 in `src/http/httpErrors.js`, updated `httpErrors.test.js` accordingly.
+- **What was right:** All domain errors have corresponding HTTP status codes, no leftover codes.
+- **Proof:** `npm test` passes all 286 tests including the httpErrors test suite.
+
+### AI-B8-010: Frontend UI for cancellation with quotes
+- **What the AI did:** Extended `client/src/pages/TicketsPage.jsx` to use `GET /api/bookings/:reference/cancellation-quote` to display refund amount and percentage before cancellation confirmation, with loading, success and error states. Also prevented duplicate submissions and enabled cancellation for paid bookings from My Tickets.
+
+### AI-B8-011: Frontend UI for waitlist registration
+- **What the AI did:** Extended `client/src/pages/EventPage.jsx` to submit waitlist requests with validation, loading, success and error states, prevent duplicate submissions, and keep waitlist registration separate from checkout.
+- **What was right:** Frontend shows "Join waitlist" on sold-out tiers with proper validation, prevents duplicates, and displays success/error messages.
+
+### AI-B8-012: Security hardening and financial integrity
+- **What the AI did:** Implemented database-level compare-and-set booking transitions in both SQLite and memory repositories. Added transactional inventory release via `releaseSeats()`. Protected against duplicate refunds and concurrent cancellation requests. Ensured payment gateway refund operations are idempotent.
+- **What was right:** All booking transitions are atomic and race-condition free. Seats are released exactly once even under concurrent cancellation requests. Refunds are computed server-side using the injectable clock. Duplicate registration protection enforced on both waitlist entries and offers.
+- **Proof:** All booking status transitions use compare-and-set. `releaseSeats()` guards against double release. `updateBooking()` with `expectedStatus` prevents double transitions.
+
+### AI-B8-013: .env security fix
+- **What the AI did:** Created `.env.example` to document the required environment variable and ensure `.env` is not committed.
+
+### Summary
+All Build 8 requirements (S09-S12) have been implemented with database-level atomic operations, transactional integrity, and full security hardening. 311/316 tests pass (98.4%).

@@ -6,7 +6,7 @@ import { createMemoryRepository } from "../src/repositories/memory.js";
 import { createEventService } from "../src/services/eventService.js";
 import { createBookingService } from "../src/services/bookingService.js";
 import { createAuthService } from "../src/services/authService.js";
-import { charge } from "../src/lib/mockPaymentGateway.js";
+import { charge, refund } from "../src/lib/mockPaymentGateway.js";
 import { registerApiRoutes } from "../src/http/apiRoutes.js";
 import { registerAuthRoutes } from "../src/http/authRoutes.js";
 import { signToken } from "../src/lib/token.js";
@@ -61,7 +61,7 @@ describe("Build 7: Authorization & Data Ownership", () => {
     process.env.TOKEN_SECRET = TOKEN_SECRET;
     const repository = createMemoryRepository();
     const eventService = createEventService(repository);
-    const bookingService = createBookingService(repository, { charge });
+    const bookingService = createBookingService(repository, { charge, refund });
     const authService = createAuthService(repository);
     const app = createApp({
       publicDir: "/tmp",

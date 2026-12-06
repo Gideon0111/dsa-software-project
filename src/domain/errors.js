@@ -10,6 +10,11 @@ export const ErrorCode = Object.freeze({
   FORBIDDEN: "FORBIDDEN", // authenticated but not allowed to perform this action
   EMAIL_TAKEN: "EMAIL_TAKEN", // email address is already registered
   INVALID_CREDENTIALS: "INVALID_CREDENTIALS", // email or password is incorrect
+  EVENT_STARTED: "EVENT_STARTED", // the event has already started; no refund possible
+  NOT_SOLD_OUT: "NOT_SOLD_OUT", // the tier still has seats; cannot join waitlist
+  ALREADY_ON_WAITLIST: "ALREADY_ON_WAITLIST", // the user is already on this tier's waitlist
+  OFFER_EXPIRED: "OFFER_EXPIRED", // the waitlist offer has expired and cannot be accepted
+  BOOKING_EXPIRED: "BOOKING_EXPIRED", // the unpaid booking's hold has expired; payment rejected
 });
 
 export class DomainError extends Error {

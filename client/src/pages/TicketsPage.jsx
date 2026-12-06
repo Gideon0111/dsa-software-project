@@ -1,5 +1,10 @@
 import { useState, useEffect } from "react";
-import { listBookings, cancelBooking } from "../services/api.js";
+import {
+  listBookings,
+  cancelBooking,
+  getCancellationQuote,
+  ApiError,
+} from "../services/api.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { formatCurrency } from "../utils/formatCurrency.js";
 import Loading from "../components/Loading.jsx";
@@ -15,6 +20,7 @@ export default function TicketsPage({ navigate }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [tick, setTick] = useState(0);
+  const [cancelling, setCancelling] = useState(new Set());
 
   useEffect(() => {
     loadBookings();
@@ -40,12 +46,41 @@ export default function TicketsPage({ navigate }) {
   }
 
   async function handleCancel(reference) {
-    if (!window.confirm("Cancel this booking?")) return;
+    // Prevent duplicate submissions for the same booking.
+    if (cancelling.has(reference)) return;
+    setCancelling((prev) => new Set(prev).add(reference));
+
     try {
-      await cancelBooking(reference);
-      setBookings(bookings.filter((b) => b.reference !== reference));
+      // Fetch the read-only cancellation quote from the backend.
+      // The backend independently enforces the refund policy and ownership.
+      const quote = await getCancellationQuote(reference);
+      const amountCents = quote.refundAmountCents;
+      const totalCents = quote.totalCents;
+      const percentage = quote.percentage;
+
+      if (!quote.canCancel) {
+        setError(quote.reason || "This booking cannot be cancelled.");
+        return;
+      }
+
+      if (amountCents === totalCents) {
+        if (!window.confirm(`You will receive a 100% refund (${formatCurrency(totalCents)}). Cancel this booking?`)) return;
+      } else if (amountCents > 0) {
+        if (!window.confirm(`You will receive a ${percentage}% refund (${formatCurrency(amountCents)} of ${formatCurrency(totalCents)}). Cancel this booking?`)) return;
+      } else {
+        if (!window.confirm("No refund is available for cancellation less than 2 days before the event. Cancel this booking anyway?")) return;
+      }
+
+      try {
+        await cancelBooking(reference);
+        loadBookings();
+      } catch (err) {
+        setError(err.message || "Unable to cancel booking. Try again.");
+      }
     } catch (err) {
-      setError(err.message || "Unable to cancel booking. Try again.");
+      setError(err.message || "Unable to calculate refund. Try again.");
+    } finally {
+      setCancelling((prev) => { const next = new Set(prev); next.delete(reference); return next; });
     }
   }
 
@@ -149,7 +184,17 @@ export default function TicketsPage({ navigate }) {
                       </button>
                     </>
                   )}
-                  {!isPending && (
+                  {!isPending && booking.status === "paid" && (
+                    <button
+                      type="button"
+                      className="danger"
+                      style={{ padding: "0.25rem 0.6rem", fontSize: "0.85rem" }}
+                      onClick={() => handleCancel(booking.reference)}
+                    >
+                      Cancel
+                    </button>
+                  )}
+                  {!isPending && booking.status !== "paid" && (
                     <button
                       type="button"
                       className="danger"

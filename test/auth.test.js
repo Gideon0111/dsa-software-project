@@ -8,7 +8,7 @@ import { registerAuthRoutes } from "../src/http/authRoutes.js";
 import { registerApiRoutes } from "../src/http/apiRoutes.js";
 import { createEventService } from "../src/services/eventService.js";
 import { createBookingService } from "../src/services/bookingService.js";
-import { charge } from "../src/lib/mockPaymentGateway.js";
+import { charge, refund } from "../src/lib/mockPaymentGateway.js";
 import { DomainError, ErrorCode } from "../src/domain/errors.js";
 
 const TOKEN_SECRET = "test-secret-at-least-16-chars";
@@ -208,7 +208,7 @@ describe("Build 7: Authentication", () => {
       const repo = createSqliteRepository(":memory:");
       const authService = createAuthService(repo);
       const eventService = createEventService(repo);
-      const bookingService = createBookingService(repo, { charge });
+      const bookingService = createBookingService(repo, { charge, refund });
 
       const app = createApp({
         publicDir: "/tmp",

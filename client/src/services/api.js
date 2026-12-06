@@ -148,6 +148,11 @@ export function cancelBooking(reference) {
   });
 }
 
+/** GET /api/bookings/:reference/cancellation-quote — read-only refund quote. */
+export function getCancellationQuote(reference) {
+  return request(`/api/bookings/${encodeURIComponent(reference)}/cancellation-quote`);
+}
+
 /**
  * POST /api/auth/login — authenticate and return { user, token }.
  */
@@ -227,6 +232,30 @@ export function publishEvent(eventId) {
  */
 export function unpublishEvent(eventId) {
   return request(`/api/events/${encodeURIComponent(eventId)}/unpublish`, {
+    method: "POST",
+  });
+}
+/** GET /api/refund/calculate — calculate refund for a booking. */
+export function calculateRefund(reference) {
+  return request(`/api/refund/calculate?reference=${encodeURIComponent(reference)}`);
+}
+
+/** POST /api/waitlist — join waitlist for a sold-out tier. */
+export function joinWaitlist(tierId, name, quantity) {
+  return request("/api/waitlist", {
+    method: "POST",
+    body: { tierId, name, quantity },
+  });
+}
+
+/** GET /api/waitlist/offers — get active waitlist offers for the authenticated user. */
+export function listMyWaitlistOffers() {
+  return request("/api/waitlist/offers");
+}
+
+/** POST /api/waitlist/offers/:offerId/accept — accept a waitlist offer. */
+export function acceptWaitlistOffer(offerId) {
+  return request(`/api/waitlist/offers/${encodeURIComponent(offerId)}/accept`, {
     method: "POST",
   });
 }
