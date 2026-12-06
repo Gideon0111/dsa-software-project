@@ -13,6 +13,21 @@ export function createMemoryRepository() {
   const bookings = new Map();
   const waitlistEntries = new Map();
   const waitlistOffers = new Map();
+  let waitlistSequence = 0;
+
+  async function findEventByDetails({ title, city, venue, startsAt }) {
+    const key = (value) => String(value).trim().toLowerCase();
+    const found = [...events.values()].find((e) =>
+      key(e.title) === key(title) && key(e.city) === key(city) && key(e.venue) === key(venue) && e.startsAt === startsAt);
+    return found ? { ...found } : null;
+  }
+
+  async function declineWaitlistOffer(offerId) {
+    const offer = waitlistOffers.get(offerId);
+    if (!offer || offer.status !== "offered") return false;
+    offer.status = "expired";
+    return true;
+  }
 
   async function createEvent({ title, city, venue, startsAt, organizerId }) {
     const id = newId();
@@ -117,12 +132,20 @@ export function createMemoryRepository() {
   async function createBooking({ reference, eventId, tierId, customerName, quantity, totalCents, userId }) {
     const tier = tiers.get(tierId);
     if (!tier) notFound("Ticket tier", tierId);
+    const activeOfferSeats = [...waitlistOffers.values()]
+      .filter((offer) => offer.tierId === tierId && offer.status === "offered")
+      .reduce((sum, offer) => sum + offer.quantity, 0);
+    const available = tier.capacity - tier.sold - activeOfferSeats;
+    if (quantity > available) {
+      throw new DomainError(ErrorCode.SOLD_OUT, `Only ${available} ticket(s) remain in tier "${tierId}"`, { tierId, requested: quantity, available });
+    }
 
     const normalizedRef = normalizeReference(reference);
     if (bookings.has(normalizedRef)) {
       throw new DomainError(ErrorCode.CONFLICT, `Booking reference already exists: ${normalizedRef}`, { reference: normalizedRef });
     }
 
+    const createdAt = new Date().toISOString();
     const booking = {
       id: newId(),
       reference: normalizedRef,
@@ -133,9 +156,13 @@ export function createMemoryRepository() {
       totalCents,
       status: BookingState.PENDING,
       userId,
-      createdAt: new Date().toISOString(),
+      createdAt,
       cancelledAt: null,
-      expiresAt: new Date().toISOString(),  // 10-minute hold from creation
+      paymentInProgress: false,
+      paidCents: 0,
+      refundedCents: 0,
+      paidAt: null,
+      expiresAt: new Date(Date.parse(createdAt) + 10 * 60 * 1000).toISOString(),
     };
     bookings.set(normalizedRef, booking);
 
@@ -155,7 +182,7 @@ export function createMemoryRepository() {
     if (!booking) notFound("Booking", reference);
 
     // Compare-and-set: only transition if the current status matches.
-    if (expectedStatus !== undefined && booking.status !== expectedStatus) {
+    if ((expectedStatus !== undefined && booking.status !== expectedStatus) || (booking.paymentInProgress && updates.status)) {
       throw new DomainError(
         ErrorCode.INVALID_TRANSITION,
         `The booking is already ${booking.status}`,
@@ -164,6 +191,54 @@ export function createMemoryRepository() {
     }
 
     Object.assign(booking, updates);
+    return { ...booking };
+  }
+
+  // Claim payment before contacting the gateway. Expiry and payment therefore
+  // compete on one synchronous compare-and-set in this repository.
+  async function claimBookingForPayment(reference, nowMs, holdMs) {
+    const booking = bookings.get(reference);
+    if (!booking) notFound("Booking", reference);
+    if (booking.status !== BookingState.PENDING || booking.paymentInProgress) {
+      throw new DomainError(ErrorCode.INVALID_TRANSITION, `The booking is already ${booking.status}`, { reference, status: booking.status });
+    }
+    if (nowMs >= Date.parse(booking.createdAt) + holdMs) {
+      throw new DomainError(ErrorCode.BOOKING_EXPIRED, "This booking has expired. Please book again.", { reference });
+    }
+    booking.paymentInProgress = true;
+    return { ...booking };
+  }
+
+  async function completePaymentAttempt(reference, succeeded, paidAt) {
+    const booking = bookings.get(reference);
+    if (!booking) notFound("Booking", reference);
+    if (booking.status !== BookingState.PENDING || !booking.paymentInProgress) {
+      throw new DomainError(ErrorCode.INVALID_TRANSITION, "No active payment attempt exists", { reference });
+    }
+    booking.paymentInProgress = false;
+    if (succeeded) {
+      booking.status = BookingState.PAID;
+      booking.paidCents = booking.totalCents;
+      booking.paidAt = paidAt;
+    }
+    return { ...booking };
+  }
+
+  // One atomic operation: transition the booking and release its inventory.
+  async function transitionBookingAndReleaseSeats(reference, updates, expectedStatus) {
+    const booking = bookings.get(reference);
+    if (!booking) notFound("Booking", reference);
+    if (booking.status !== expectedStatus || booking.paymentInProgress) {
+      throw new DomainError(ErrorCode.INVALID_TRANSITION, `The booking is already ${booking.status}`, { reference, from: booking.status, to: updates.status });
+    }
+    const tier = tiers.get(booking.tierId);
+    if (!tier || tier.sold < booking.quantity) {
+      throw new DomainError(ErrorCode.INVALID_STATE, "Booking inventory cannot be released safely", { reference, tierId: booking.tierId });
+    }
+    tier.sold -= booking.quantity;
+    const { refundedCents = 0, ...rest } = updates;
+    Object.assign(booking, rest);
+    booking.refundedCents += refundedCents;
     return { ...booking };
   }
 
@@ -183,19 +258,34 @@ export function createMemoryRepository() {
 
   async function peekWaitlist(tierId) {
     const tier = tiers.get(tierId);
-    if (!tier || !tier.waitlist || tier.waitlist.entries.length === 0) return undefined;
-    return tier.waitlist.entries[0];
+    if (!tier) notFound("Ticket tier", tierId);
+    const next = [...waitlistEntries.values()]
+      .filter((entry) => entry.tierId === tierId)
+      .sort((a, b) => (Date.parse(a.joinedAt) - Date.parse(b.joinedAt)) || (a.sequence - b.sequence))[0];
+    if (!next) return undefined;
+    const { sequence, ...entry } = next;
+    return { ...entry };
   }
 
   async function getWaitlistEntries(tierId) {
     const tier = tiers.get(tierId);
     if (!tier) notFound("Ticket tier", tierId);
-    return [...waitlistEntries.values()].filter((e) => e.tierId === tierId).sort((a, b) => new Date(a.joinedAt) - new Date(b.joinedAt));
+    return [...waitlistEntries.values()]
+      .filter((e) => e.tierId === tierId)
+      .sort((a, b) => (Date.parse(a.joinedAt) - Date.parse(b.joinedAt)) || (a.sequence - b.sequence))
+      .map(({ sequence, ...entry }) => ({ ...entry }));
   }
 
   async function createWaitlistEntry({ tierId, userId, name, quantity }) {
     const tier = tiers.get(tierId);
     if (!tier) notFound("Ticket tier", tierId);
+    const heldSeats = [...waitlistOffers.values()]
+      .filter((offer) => offer.tierId === tierId && offer.status === "offered")
+      .reduce((sum, offer) => sum + offer.quantity, 0);
+    const available = tier.capacity - tier.sold - heldSeats;
+    if (available > 0) {
+      throw new DomainError(ErrorCode.NOT_SOLD_OUT, `There are still ${available} ticket(s) available`, { tierId, available });
+    }
 
     const existing = [...waitlistEntries.values()].find((e) => e.tierId === tierId && e.userId === userId);
     if (existing) {
@@ -209,6 +299,7 @@ export function createMemoryRepository() {
       name,
       quantity,
       joinedAt: new Date().toISOString(),
+      sequence: ++waitlistSequence,
     };
     waitlistEntries.set(entry.id, entry);
     return { ...entry };
@@ -222,23 +313,53 @@ export function createMemoryRepository() {
     return total;
   }
 
-  async function createWaitlistOffer({ tierId, userId, quantity, expiresAt }) {
+  async function offerNextWaitlistEntry(tierId, expiresAt) {
     const tier = tiers.get(tierId);
     if (!tier) notFound("Ticket tier", tierId);
-
+    const next = [...waitlistEntries.values()]
+      .filter((entry) => entry.tierId === tierId)
+      .sort((a, b) => (Date.parse(a.joinedAt) - Date.parse(b.joinedAt)) || (a.sequence - b.sequence))[0];
+    if (!next) return null;
+    const held = [...waitlistOffers.values()].filter((offer) => offer.tierId === tierId && offer.status === "offered").reduce((sum, offer) => sum + offer.quantity, 0);
+    if (tier.capacity - tier.sold - held < next.quantity) return null;
     const offer = {
-      id: newId(),
-      tierId,
-      userId,
-      quantity,
-      status: "offered",
-      offeredAt: new Date().toISOString(),
-      expiresAt,
-      acceptedAt: null,
+      id: newId(), tierId, userId: next.userId, quantity: next.quantity,
+      status: "offered", offeredAt: new Date().toISOString(), expiresAt, acceptedAt: null,
     };
     waitlistOffers.set(offer.id, offer);
-    return { ...offer };
+    waitlistEntries.delete(next.id);
+    const { sequence, ...entry } = next;
+    return { offer: { ...offer }, nextInLine: { ...entry } };
   }
+
+  async function acceptWaitlistOfferAndCreateBooking({ offerId, reference, customerName, now }) {
+    const offer = waitlistOffers.get(offerId);
+    if (!offer || offer.status !== "offered") return null;
+    if (Date.parse(offer.expiresAt) <= now) {
+      offer.status = "expired";
+      return null;
+    }
+    const tier = tiers.get(offer.tierId);
+    if (!tier) notFound("Ticket tier", offer.tierId);
+    const normalizedRef = normalizeReference(reference);
+    if (bookings.has(normalizedRef)) throw new DomainError(ErrorCode.CONFLICT, `Booking reference already exists: ${normalizedRef}`, { reference: normalizedRef });
+    if (tier.sold + offer.quantity > tier.capacity) {
+      throw new DomainError(ErrorCode.INVALID_STATE, "The reserved waitlist seats are no longer available", { offerId, tierId: tier.id });
+    }
+    const createdAt = new Date(now).toISOString();
+    const booking = {
+      id: newId(), reference: normalizedRef, eventId: tier.eventId, tierId: tier.id,
+      customerName, quantity: offer.quantity, totalCents: tier.priceCents * offer.quantity,
+      status: BookingState.PENDING, userId: offer.userId, createdAt, cancelledAt: null,
+      paymentInProgress: false, paidCents: 0, refundedCents: 0, paidAt: null, expiresAt: new Date(now + 10 * 60 * 1000).toISOString(),
+    };
+    offer.status = "accepted";
+    offer.acceptedAt = createdAt;
+    bookings.set(normalizedRef, booking);
+    tier.sold += offer.quantity;
+    return { booking: { ...booking }, offer: { ...offer } };
+  }
+
 
   async function getWaitlistOffer(offerId) {
     const offer = waitlistOffers.get(offerId);
@@ -261,29 +382,12 @@ export function createMemoryRepository() {
       .map((o) => ({ ...o }));
   }
 
-  async function acceptWaitlistOffer(offerId) {
+
+  async function expireWaitlistOffer(offerId, nowMs = Date.now()) {
     const offer = waitlistOffers.get(offerId);
-    if (!offer) return null;
-    if (offer.status !== "offered") return { ...offer };
-
-    offer.status = "accepted";
-    offer.acceptedAt = new Date().toISOString();
-    return { ...offer };
-  }
-
-  async function expireWaitlistOffer(offerId) {
-    const offer = waitlistOffers.get(offerId);
-    if (!offer) return null;
-    if (offer.status !== "offered") return { ...offer };
-
+    if (!offer || offer.status !== "offered" || Date.parse(offer.expiresAt) > nowMs) return null;
     offer.status = "expired";
     return { ...offer };
-  }
-
-  async function deleteWaitlistEntry(entryId) {
-    if (!waitlistEntries.has(entryId)) return false;
-    waitlistEntries.delete(entryId);
-    return true;
   }
 
   async function listBookingsByUser(userId) {
@@ -301,6 +405,8 @@ export function createMemoryRepository() {
   }
 
   return Object.freeze({
+    findEventByDetails,
+    declineWaitlistOffer,
     createEvent,
     getEvent,
     updateEvent,
@@ -312,17 +418,19 @@ export function createMemoryRepository() {
     createBooking,
     getBooking,
     updateBooking,
+    claimBookingForPayment,
+    completePaymentAttempt,
+    transitionBookingAndReleaseSeats,
     peekWaitlist,
     getWaitlistEntries,
     createWaitlistEntry,
     getActiveOfferSeats,
-    createWaitlistOffer,
+    offerNextWaitlistEntry,
+    acceptWaitlistOfferAndCreateBooking,
     getWaitlistOffer,
     listUserActiveOffers,
     listExpiredOffers,
-    acceptWaitlistOffer,
     expireWaitlistOffer,
-    deleteWaitlistEntry,
     listBookingsByUser,
     listAllBookings,
     releaseSeats,

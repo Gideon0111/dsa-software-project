@@ -254,8 +254,15 @@ export function listMyWaitlistOffers() {
 }
 
 /** POST /api/waitlist/offers/:offerId/accept — accept a waitlist offer. */
-export function acceptWaitlistOffer(offerId) {
+export function acceptWaitlistOffer(offerId, customerName) {
   return request(`/api/waitlist/offers/${encodeURIComponent(offerId)}/accept`, {
+    method: "POST",
+    body: { customerName },
+  });
+}
+
+export function declineWaitlistOffer(offerId) {
+  return request(`/api/waitlist/offers/${encodeURIComponent(offerId)}/decline`, {
     method: "POST",
   });
 }

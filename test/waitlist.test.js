@@ -136,12 +136,18 @@ describe("S11: Waitlist registration", () => {
         body: { tierId: tier.id, name: "Third", quantity: 1 },
       });
 
-      // List waitlist entries via the service - check through offers endpoint
-      const res = await json("/api/waitlist/offers", {
-        headers: authHeaders("attendee-a"),
-      });
-      // Attendee-a should not have offers yet (no seats freed)
-      assert.equal(res.status, 200);
+      // Free one seat, then ask the service to create the next offer.
+      // The first attendee must receive it, and the remaining queue must stay ordered.
+      await server.repository.releaseSeats(tier.id, 1);
+      const created = await server.waitlistService.createOfferForNext(tier.id);
+      assert.equal(created.nextInLine.name, "First");
+      assert.equal(created.offer.userId, "attendee-a");
+      const remaining = await server.repository.getWaitlistEntries(tier.id);
+      assert.deepEqual(remaining.map((entry) => entry.name), ["Second", "Third"]);
+
+      // The offer reserves the newly released seat, so a second offer cannot be created.
+      const secondAttempt = await server.waitlistService.createOfferForNext(tier.id);
+      assert.equal(secondAttempt, null);
     });
   });
 });

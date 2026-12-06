@@ -1,6 +1,6 @@
 import { requireUser, requireRole } from "./guards.js";
 import { clock } from "../lib/clock.js";
-import { calculateRefund } from "../domain/refundPolicy.js";
+import { calculateRefundDetails } from "../domain/refundPolicy.js";
 import { ErrorCode, DomainError } from "../domain/errors.js";
 import { BookingState } from "../domain/bookingStateMachine.js";
 
@@ -114,7 +114,10 @@ export function registerApiRoutes(router, eventService, bookingService, waitlist
     let canCancel = true;
     let reason = null;
 
-    if (booking.status !== BookingState.PAID) {
+    if (booking.status === BookingState.PENDING) {
+      // An unpaid hold can always be released. No money moved, so no refund.
+      canCancel = true;
+    } else if (booking.status !== BookingState.PAID) {
       canCancel = false;
       if (booking.status === BookingState.CANCELLED || booking.status === BookingState.REFUNDED) {
         reason = "This booking has already been cancelled.";
@@ -125,12 +128,13 @@ export function registerApiRoutes(router, eventService, bookingService, waitlist
       }
     } else {
       try {
-        refundAmountCents = calculateRefund({
+        // The percentage is the policy tier itself, not derived from the
+        // rounded amount (which would show 49% for an odd-cent total).
+        ({ refundAmountCents, percentage } = calculateRefundDetails({
           amountCents: booking.totalCents,
           startsAt: event.startsAt,
           now,
-        });
-        percentage = booking.totalCents > 0 ? Math.floor((refundAmountCents / booking.totalCents) * 100) : 0;
+        }));
       } catch (error) {
         if (error.code === ErrorCode.EVENT_STARTED) {
           canCancel = false;
@@ -189,9 +193,17 @@ export function registerApiRoutes(router, eventService, bookingService, waitlist
     return { status: 200, body: { offers } };
   });
 
-  router.post("/api/waitlist/offers/:offerId/accept", async ({ req, params }) => {
+  router.post("/api/waitlist/offers/:offerId/accept", async ({ req, params, body }) => {
     requireUser(req);
-    const result = await waitlistService.acceptOffer(params.offerId, req.user.id);
+    const result = await waitlistService.acceptOffer(params.offerId, req.user.id, {
+      customerName: body?.customerName,
+    });
     return { status: 200, body: { booking: result.booking, offer: result.offer } };
+  });
+
+  router.post("/api/waitlist/offers/:offerId/decline", async ({ req, params }) => {
+    requireUser(req);
+    const result = await waitlistService.declineOffer(params.offerId, req.user.id);
+    return { status: 200, body: result };
   });
 }

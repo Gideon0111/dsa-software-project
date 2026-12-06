@@ -73,7 +73,7 @@ describe("Build 7: Database Migration (PRAGMA user_version)", () => {
     assert.ok(eventsColsAfter.includes("organizer_id"), "organizer_id should exist after migration");
 
     const versionAfter = getSchemaVersion(db);
-    assert.equal(versionAfter, 2, "version should be 2 after migration");
+    assert.equal(versionAfter, 5, "version should be 5 after migration");
   });
 
   test("migration adds created_at to existing users table", (t) => {
@@ -98,7 +98,7 @@ describe("Build 7: Database Migration (PRAGMA user_version)", () => {
     assert.ok(usersColsAfter.includes("created_at"), "created_at should exist after migration");
 
     const versionAfter = getSchemaVersion(db);
-    assert.equal(versionAfter, 2, "version should be 2 after migration");
+    assert.equal(versionAfter, 5, "version should be 5 after migration");
   });
 
   test("migration is idempotent on already-migrated database", (t) => {
@@ -108,11 +108,11 @@ describe("Build 7: Database Migration (PRAGMA user_version)", () => {
     applyMigrations(db);
 
     const versionAfterFirst = getSchemaVersion(db);
-    assert.equal(versionAfterFirst, 2);
+    assert.equal(versionAfterFirst, 5);
 
     applyMigrations(db);
     const versionAfterSecond = getSchemaVersion(db);
-    assert.equal(versionAfterSecond, 2, "version should remain 2 on re-run");
+    assert.equal(versionAfterSecond, 5, "version should remain 5 on re-run");
 
     const eventsCols = db.prepare("PRAGMA table_info(events)").all().map((r) => r.name);
     assert.ok(eventsCols.includes("organizer_id"), "organizer_id should still exist");
@@ -125,13 +125,46 @@ describe("Build 7: Database Migration (PRAGMA user_version)", () => {
     applyMigrations(db);
 
     const version = getSchemaVersion(db);
-    assert.equal(version, 2, "fresh DB should have version 2 after migration");
+    assert.equal(version, 5, "fresh DB should have version 5 after migration");
 
     const eventsCols = db.prepare("PRAGMA table_info(events)").all().map((r) => r.name);
     assert.ok(eventsCols.includes("organizer_id"), "fresh DB should have organizer_id");
+    const bookingCols = db.prepare("PRAGMA table_info(bookings)").all().map((r) => r.name);
+    assert.ok(bookingCols.includes("payment_in_progress"), "fresh DB should have the payment claim column");
 
     const usersCols = db.prepare("PRAGMA table_info(users)").all().map((r) => r.name);
     assert.ok(usersCols.includes("created_at"), "fresh DB should have created_at");
+  });
+
+  test("migration 3 adds the payment claim column without losing existing bookings", (t) => {
+    const { db } = openTempDb(t, "payment-claim-v3");
+    db.exec(`
+      CREATE TABLE bookings (
+        id TEXT PRIMARY KEY,
+        reference TEXT NOT NULL UNIQUE,
+        event_id TEXT NOT NULL,
+        tier_id TEXT NOT NULL,
+        user_id TEXT,
+        customer_name TEXT NOT NULL,
+        quantity INTEGER NOT NULL,
+        total_cents INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        cancelled_at TEXT
+      );
+      INSERT INTO bookings (id, reference, event_id, tier_id, user_id, customer_name, quantity, total_cents, status, created_at)
+      VALUES ('booking-1', 'KEEP-ME', 'event-1', 'tier-1', 'user-1', 'Attendee', 1, 5000, 'pending', '2026-12-01T10:00:00.000Z');
+      PRAGMA user_version = 2;
+    `);
+
+    applyMigrations(db);
+    const columns = db.prepare("PRAGMA table_info(bookings)").all().map((row) => row.name);
+    assert.ok(columns.includes("payment_in_progress"));
+    const booking = db.prepare("SELECT * FROM bookings WHERE reference = ?").get("KEEP-ME");
+    assert.equal(booking.status, "pending");
+    assert.equal(booking.customer_name, "Attendee");
+    assert.equal(booking.payment_in_progress, 0);
+    assert.equal(getSchemaVersion(db), 5);
   });
 
   test("data is preserved through migration on existing database", (t) => {

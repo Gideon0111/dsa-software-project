@@ -4,6 +4,9 @@ import { calculateRefund, ERROR_EVENT_STARTED } from "../src/domain/refundPolicy
 import { ErrorCode } from "../src/domain/errors.js";
 
 const DAY = 24 * 60 * 60 * 1000;
+// One fixed instant for both the event time and 'now', so a millisecond tick
+// between two Date.now() calls cannot move a boundary test across a tier.
+const FIXED_NOW = Date.now();
 
 function daysFromNow(days) {
   return new Date(Date.now() + days * DAY).toISOString();
@@ -27,9 +30,9 @@ describe("refundPolicy.calculateRefund", () => {
   test("exactly 7 days: 100% (boundary belongs to better tier)", () => {
     const result = calculateRefund({
       amountCents: 10000,
-      startsAt: daysFromNow(7),
-      now: Date.now(),
-    });
+      startsAt: new Date(FIXED_NOW + 7 * DAY).toISOString(),
+      now: FIXED_NOW,
+  });
     assert.equal(result, 10000);
   });
 
@@ -45,9 +48,9 @@ describe("refundPolicy.calculateRefund", () => {
   test("exactly 2 days: 50% (boundary belongs to better tier)", () => {
     const result = calculateRefund({
       amountCents: 10000,
-      startsAt: daysFromNow(2),
-      now: Date.now(),
-    });
+      startsAt: new Date(FIXED_NOW + 2 * DAY).toISOString(),
+      now: FIXED_NOW,
+  });
     assert.equal(result, 5000);
   });
 
@@ -63,9 +66,9 @@ describe("refundPolicy.calculateRefund", () => {
   test("less than 2 days: 0% refund", () => {
     const result = calculateRefund({
       amountCents: 10000,
-      startsAt: daysFromNow(1),
-      now: Date.now(),
-    });
+      startsAt: new Date(FIXED_NOW + 1 * DAY).toISOString(),
+      now: FIXED_NOW,
+  });
     assert.equal(result, 0);
   });
 
@@ -97,16 +100,16 @@ describe("refundPolicy.calculateRefund", () => {
   test("uses Math.floor for whole cents", () => {
     const result = calculateRefund({
       amountCents: 1001,
-      startsAt: daysFromNow(7),
-      now: Date.now(),
-    });
+      startsAt: new Date(FIXED_NOW + 7 * DAY).toISOString(),
+      now: FIXED_NOW,
+  });
     assert.equal(result, 1001); // 100% of 1001
 
     const result2 = calculateRefund({
       amountCents: 1001,
-      startsAt: daysFromNow(3),
-      now: Date.now(),
-    });
+      startsAt: new Date(FIXED_NOW + 3 * DAY).toISOString(),
+      now: FIXED_NOW,
+  });
     assert.equal(result2, Math.floor(1001 * 0.5)); // 500
   });
 
@@ -123,9 +126,9 @@ describe("refundPolicy.calculateRefund", () => {
   test("zero amount returns zero", () => {
     const result = calculateRefund({
       amountCents: 0,
-      startsAt: daysFromNow(10),
-      now: Date.now(),
-    });
+      startsAt: new Date(FIXED_NOW + 10 * DAY).toISOString(),
+      now: FIXED_NOW,
+  });
     assert.equal(result, 0);
   });
 });

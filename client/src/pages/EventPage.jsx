@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 
-import { getEvent, createBooking, joinWaitlist, listMyWaitlistOffers, acceptWaitlistOffer, ApiError } from "../services/api.js";
+import { getEvent, createBooking, joinWaitlist, listMyWaitlistOffers, acceptWaitlistOffer, declineWaitlistOffer, ApiError } from "../services/api.js";
 import { formatCurrency } from "../utils/formatCurrency.js";
 import Loading from "../components/Loading.jsx";
 import ErrorMessage from "../components/ErrorMessage.jsx";
@@ -273,9 +273,19 @@ function WaitlistOffers({ user }) {
   const [loading, setLoading] = useState(true)
   const [offerError, setOfferError] = useState(null)
   const [accepting, setAccepting] = useState(new Set())
+  const [declining, setDeclining] = useState(new Set())
+  // Each offer has its own name field: the person accepting enters their own name.
+  const [names, setNames] = useState({})
+  const [now, setNow] = useState(Date.now())
 
   useEffect(() => {
     loadOffers()
+  }, [user?.id])
+
+  // Keep the offer countdown current while the component is visible.
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
   }, [])
 
   async function loadOffers() {
@@ -291,24 +301,52 @@ function WaitlistOffers({ user }) {
     }
   }
 
+  function markBusy(setter, offerId, busy) {
+    setter((prev) => {
+      const next = new Set(prev)
+      if (busy) next.add(offerId)
+      else next.delete(offerId)
+      return next
+    })
+  }
+
   async function handleAccept(offerId) {
+    const customerName = (names[offerId] || "").trim()
+    if (!customerName) {
+      setOfferError("Enter the name the ticket should be issued to before accepting.")
+      return
+    }
     if (accepting.has(offerId)) return
-    setAccepting((prev) => new Set(prev).add(offerId))
+    markBusy(setAccepting, offerId, true)
     try {
-      await acceptWaitlistOffer(offerId)
+      await acceptWaitlistOffer(offerId, customerName)
       setOfferError(null)
-      loadOffers()
+      await loadOffers()
     } catch (err) {
       setOfferError(err.message || "Unable to accept offer. Try again.")
     } finally {
-      setAccepting((prev) => { const next = new Set(prev); next.delete(offerId); return next; })
+      markBusy(setAccepting, offerId, false)
+    }
+  }
+
+  async function handleDecline(offerId) {
+    if (declining.has(offerId)) return
+    if (!window.confirm("Decline this seat? It will pass to the next person on the waitlist.")) return
+    markBusy(setDeclining, offerId, true)
+    try {
+      await declineWaitlistOffer(offerId)
+      setOfferError(null)
+      await loadOffers()
+    } catch (err) {
+      setOfferError(err.message || "Unable to decline offer. Try again.")
+    } finally {
+      markBusy(setDeclining, offerId, false)
     }
   }
 
   if (loading) return <div>Loading waitlist offers…</div>
   if (offerError) return <div className="message error">{offerError}</div>
 
-  const now = Date.now()
   const activeOffers = offers.filter((o) => o.status === "offered" && new Date(o.expiresAt).getTime() > now)
   if (activeOffers.length === 0) return null
 
@@ -316,33 +354,45 @@ function WaitlistOffers({ user }) {
     <div className="waitlist-section" style={{ marginTop: "1rem", paddingTop: "1rem", borderTop: "1px solid #e2e8f0" }}>
       <h4>Your waitlist offers</h4>
       {activeOffers.map((offer) => {
-        const expiresAt = new Date(offer.expiresAt)
-        const ms = expiresAt.getTime() - now
+        const ms = new Date(offer.expiresAt).getTime() - now
         const mins = Math.ceil(ms / 60000)
-        const buttonDisabled = ms <= 0
+        const name = names[offer.id] || ""
 
         return (
-          <div key={offer.id} style={{ marginBottom: "0.5rem" }}>
+          <div key={offer.id} style={{ marginBottom: "0.75rem" }}>
             <span>Offer for {offer.quantity} ticket{offer.quantity > 1 ? "s" : ""}</span>
-            <span style={{ marginLeft: "1rem", fontSize: "0.85rem" }}>{mins} minute{offer.quantity > 1 ? "s" : ""} remaining</span>
-            {buttonDisabled && <span className="error">Expired</span>}
-            {!buttonDisabled && (
+            <span style={{ marginLeft: "1rem", fontSize: "0.85rem" }}>{mins} minute{mins === 1 ? "" : "s"} remaining</span>
+            <div style={{ marginTop: "0.5rem", display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center" }}>
+              <label htmlFor={`offer-name-${offer.id}`} style={{ fontSize: "0.85rem" }}>Name on ticket</label>
+              <input
+                id={`offer-name-${offer.id}`}
+                type="text"
+                value={name}
+                placeholder="Full name for this ticket"
+                maxLength={120}
+                onChange={(e) => setNames((prev) => ({ ...prev, [offer.id]: e.target.value }))}
+              />
               <button
                 type="button"
-                className="secondary"
-                disabled={accepting.has(offer.id)}
-                style={{ marginLeft: "1rem", fontSize: "0.85rem" }}
+                className="primary"
+                disabled={accepting.has(offer.id) || name.trim() === ""}
                 onClick={() => handleAccept(offer.id)}
               >
                 {accepting.has(offer.id) ? "Accepting…" : "Accept"}
               </button>
-            )}
+              <button
+                type="button"
+                className="secondary"
+                disabled={declining.has(offer.id)}
+                onClick={() => handleDecline(offer.id)}
+              >
+                {declining.has(offer.id) ? "Declining…" : "Decline"}
+              </button>
+            </div>
           </div>
         )
       })}
-      {activeOffers.length > 0 && (
-        <small>Offers are held for 10 minutes. If expired, the seat passes to the next person in line.</small>
-      )}
+      <small>Offers are held for 10 minutes. If you decline or the time runs out, the seat passes to the next person in line.</small>
     </div>
   )
 }

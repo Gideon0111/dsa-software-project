@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { listAllBookings } from "../services/api.js";
 import { formatCurrency } from "../utils/formatCurrency.js";
+import { summarizeLedger } from "../utils/ledger.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import Loading from "../components/Loading.jsx";
 import ErrorMessage from "../components/ErrorMessage.jsx";
@@ -69,10 +70,8 @@ export default function StaffPage({ navigate }) {
 
   // Aggregate statistics (use real-time display status)
   const totalBookings = bookings.length;
-  const totalTicketsSold = bookings.reduce((sum, b) => sum + b.quantity, 0);
-  const totalRevenue = bookings
-    .filter((b) => displayStatus(b) === "paid")
-    .reduce((sum, b) => sum + b.totalCents, 0);
+  // Net of refunds, and counts a seat as sold only if it was charged and not fully refunded.
+  const { revenueCents: totalRevenue, ticketsSold: totalTicketsSold } = summarizeLedger(bookings);
   const pendingBookings = bookings.filter((b) => displayStatus(b) === "pending").length;
   const expiredBookings = bookings.filter((b) => displayStatus(b) === "expired").length;
 
@@ -106,7 +105,7 @@ export default function StaffPage({ navigate }) {
         </div>
         <div className="stat-card">
           <h3>{formatCurrency(totalRevenue)}</h3>
-          <p>Total Revenue (Paid)</p>
+          <p>Net Revenue (after refunds)</p>
         </div>
         <div className="stat-card">
           <h3>{pendingBookings}</h3>

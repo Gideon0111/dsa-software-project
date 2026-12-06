@@ -105,6 +105,79 @@ export function applyMigrations(db) {
       throw error;
     }
   }
+
+  // Migration 3: durable payment claim prevents maintenance expiry racing a
+  // gateway charge. Existing booking data is preserved.
+  if (getSchemaVersion(db) < 3) {
+    const bookingCols = db.prepare("PRAGMA table_info(bookings)").all().map((row) => row.name);
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!bookingCols.includes("payment_in_progress")) {
+        db.exec("ALTER TABLE bookings ADD COLUMN payment_in_progress INTEGER NOT NULL DEFAULT 0 CHECK (payment_in_progress IN (0, 1))");
+      }
+      setSchemaVersion(db, 3);
+      db.exec("COMMIT");
+    } catch (error) {
+      try { db.exec("ROLLBACK"); } catch {}
+      throw error;
+    }
+  }
+
+  // Migration 4: money ledger on bookings. Records what was charged and what
+  // was refunded, so revenue stays correct after partial and 0% refunds.
+  // Backfill is limited to what the database can prove: bookings that are
+  // paid or checked in were charged in full. Older cancelled or refunded
+  // bookings have no recorded charge and are left at 0. paid_at for backfilled
+  // rows is the booking creation time, an approximation.
+  if (getSchemaVersion(db) < 4) {
+    const bookingCols = db.prepare("PRAGMA table_info(bookings)").all().map((row) => row.name);
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!bookingCols.includes("paid_cents")) {
+        db.exec("ALTER TABLE bookings ADD COLUMN paid_cents INTEGER NOT NULL DEFAULT 0 CHECK (paid_cents >= 0)");
+      }
+      if (!bookingCols.includes("refunded_cents")) {
+        db.exec("ALTER TABLE bookings ADD COLUMN refunded_cents INTEGER NOT NULL DEFAULT 0 CHECK (refunded_cents >= 0)");
+      }
+      if (!bookingCols.includes("paid_at")) {
+        db.exec("ALTER TABLE bookings ADD COLUMN paid_at TEXT");
+      }
+      db.exec(
+        "UPDATE bookings SET paid_cents = total_cents, paid_at = COALESCE(paid_at, created_at) " +
+        "WHERE status IN ('paid', 'checked_in') AND paid_cents = 0 AND paid_at IS NULL"
+      );
+      setSchemaVersion(db, 4);
+      db.exec("COMMIT");
+    } catch (error) {
+      try { db.exec("ROLLBACK"); } catch {}
+      throw error;
+    }
+  }
+
+  // Migration 5: database-level duplicate guard for events. Refuses to run if
+  // existing data already contains duplicates, so nothing is silently dropped.
+  if (getSchemaVersion(db) < 5) {
+    const hasEvents = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'events'").get();
+    if (!hasEvents) {
+      setSchemaVersion(db, 5);
+    } else {
+    const duplicates = db.prepare(
+      "SELECT COUNT(*) AS n FROM (SELECT 1 FROM events GROUP BY lower(trim(title)), lower(trim(city)), lower(trim(venue)), starts_at HAVING COUNT(*) > 1)"
+    ).get();
+    if (duplicates.n > 0) {
+      throw new Error(`Migration 5 blocked: ${duplicates.n} duplicate event group(s) exist. Resolve them before upgrading.`);
+    }
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec("CREATE UNIQUE INDEX IF NOT EXISTS uq_events_identity ON events(lower(trim(title)), lower(trim(city)), lower(trim(venue)), starts_at)");
+      setSchemaVersion(db, 5);
+      db.exec("COMMIT");
+    } catch (error) {
+      try { db.exec("ROLLBACK"); } catch {}
+      throw error;
+    }
+    }
+  }
 }
 //Open the default database and apply the schema. Convenience entry point used by the repository and the seed script.
 export function createConnection(dbPath) {

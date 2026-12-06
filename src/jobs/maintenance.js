@@ -22,30 +22,27 @@ export function createMaintenanceJob({ repository, waitlistService, holdMinutes 
     // Find all pending bookings created before the cutoff.
     const allBookings = await repository.listAllBookings();
     const expired = allBookings.filter(
-      (b) => b.status === BookingState.PENDING && b.createdAt <= cutoff
+      (b) => b.status === BookingState.PENDING && !b.paymentInProgress && b.createdAt <= cutoff
     );
 
     const results = [];
 
     for (const booking of expired) {
-      // Release seats exactly once: atomic compare-and-set decrement.
-      // releaseSeats guards against double release (sold < quantity throws).
-      await repository.releaseSeats(booking.tierId, booking.quantity);
-
-      // Cancel the booking with compare-and-set: only if still pending.
-      // Under concurrency, only one caller succeeds in transitioning pending->cancelled.
+      // The repository performs pending->cancelled and the seat decrement in
+      // one transaction. A concurrent payment/cancellation/maintenance run can
+      // win only once; losers make no inventory change.
+      let expiredBooking;
       try {
-        await repository.updateBooking(booking.reference, {
-          status: BookingState.CANCELLED,
-          cancelledAt: new Date(now).toISOString(),
-        }, BookingState.PENDING);
+        expiredBooking = await repository.transitionBookingAndReleaseSeats(
+          booking.reference,
+          { status: BookingState.CANCELLED, cancelledAt: new Date(now).toISOString() },
+          BookingState.PENDING,
+        );
       } catch (error) {
-        if (error.code === ErrorCode.INVALID_TRANSITION) {
-          // Another process already cancelled this booking; skip.
-          continue;
-        }
+        if (error.code === ErrorCode.INVALID_TRANSITION) continue;
         throw error;
       }
+      if (!expiredBooking) continue;
 
       // Trigger waitlist offers for the released seats.
       const nextOffer = await waitlistService.createOfferForNext(booking.tierId);
@@ -65,7 +62,7 @@ export function createMaintenanceJob({ repository, waitlistService, holdMinutes 
     const expiredResults = [];
     for (const offer of expiredOffers) {
       // Conditional transition: only expire if still "offered".
-      const expiredOffer = await repository.expireWaitlistOffer(offer.id);
+      const expiredOffer = await repository.expireWaitlistOffer(offer.id, now);
       if (!expiredOffer || expiredOffer.status !== "expired") continue;
       // Try to pass the seat to the next person on the waitlist for this tier.
       const nextOffer = await waitlistService.createOfferForNext(offer.tierId);

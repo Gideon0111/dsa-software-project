@@ -79,9 +79,9 @@ export function makeRequest(port) {
 export async function startTestServer() {
   const repository = createMemoryRepository();
   const eventService = createEventService(repository);
-  const bookingService = createBookingService(repository, { charge, refund });
-  const authService = createAuthService(repository);
   const waitlistService = createWaitlistService(repository);
+  const bookingService = createBookingService(repository, { charge, refund }, { waitlistService });
+  const authService = createAuthService(repository);
 
   const app = createApp({
     publicDir: "/tmp",
@@ -100,6 +100,8 @@ export async function startTestServer() {
     app,
     port,
     json,
+    repository,
+    waitlistService,
     async stop() {
       app.closeAllConnections();
       await new Promise((resolve) => app.close(resolve));
@@ -109,12 +111,14 @@ export async function startTestServer() {
 
 const DEFAULT_STARTS_AT = "2027-01-01T19:00:00Z";
 
+let seedEventCounter = 0;
 export async function seedEvent(json, userId, overrides = {}) {
   const res = await json("/api/events", {
     method: "POST",
     headers: authHeaders(userId, "organizer"),
     body: {
-      title: "Untitled Event",
+      // Unique by default: events with the same title, city, venue and start time are duplicates.
+      title: `Untitled Event ${++seedEventCounter}`,
       city: "Lagos",
       venue: "Hall",
       startsAt: DEFAULT_STARTS_AT,
