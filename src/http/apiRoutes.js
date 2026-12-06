@@ -1,6 +1,6 @@
 import { requireUser, requireRole } from "./guards.js";
 import { clock } from "../lib/clock.js";
-import { calculateRefund } from "../domain/refundPolicy.js";
+import { calculateRefundDetails } from "../domain/refundPolicy.js";
 import { ErrorCode, DomainError } from "../domain/errors.js";
 import { BookingState } from "../domain/bookingStateMachine.js";
 
@@ -125,12 +125,13 @@ export function registerApiRoutes(router, eventService, bookingService, waitlist
       }
     } else {
       try {
-        refundAmountCents = calculateRefund({
+        // The percentage is the policy tier itself, not derived from the
+        // rounded amount (which would show 49% for an odd-cent total).
+        ({ refundAmountCents, percentage } = calculateRefundDetails({
           amountCents: booking.totalCents,
           startsAt: event.startsAt,
           now,
-        });
-        percentage = booking.totalCents > 0 ? Math.floor((refundAmountCents / booking.totalCents) * 100) : 0;
+        }));
       } catch (error) {
         if (error.code === ErrorCode.EVENT_STARTED) {
           canCancel = false;
