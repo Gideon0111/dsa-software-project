@@ -45,6 +45,26 @@ export default function TicketsPage({ navigate }) {
     }
   }
 
+  // Restores the checkout session the event page would normally create, so the
+  // checkout page can take payment for this pending booking (for example one
+  // created by accepting a waitlist offer).
+  function completeBooking(booking) {
+    const quantity = booking.quantity || 1;
+    sessionStorage.setItem(
+      "pendingCheckout",
+      JSON.stringify({
+        reference: booking.reference,
+        eventTitle: booking.eventTitle,
+        tierName: booking.tierName ?? "",
+        quantity,
+        totalCents: booking.totalCents,
+        tierPriceCents: Math.round(booking.totalCents / quantity),
+        expiresAt: booking.expiresAt ? Date.parse(booking.expiresAt) : Date.now() + 10 * 60 * 1000,
+      }),
+    );
+    navigate("/checkout");
+  }
+
   async function handleCancel(reference) {
     // Prevent duplicate submissions for the same booking.
     if (cancelling.has(reference)) return;
@@ -63,7 +83,10 @@ export default function TicketsPage({ navigate }) {
         return;
       }
 
-      if (amountCents === totalCents) {
+      if (quote.status === "pending") {
+        // Unpaid hold: nothing was charged, so nothing is refunded.
+        if (!window.confirm("Release your held seat? You have not paid, so nothing is charged or refunded.")) return;
+      } else if (amountCents === totalCents) {
         if (!window.confirm(`You will receive a 100% refund (${formatCurrency(totalCents)}). Cancel this booking?`)) return;
       } else if (amountCents > 0) {
         if (!window.confirm(`You will receive a ${percentage}% refund (${formatCurrency(amountCents)} of ${formatCurrency(totalCents)}). Cancel this booking?`)) return;
@@ -170,7 +193,7 @@ export default function TicketsPage({ navigate }) {
                         type="button"
                         className="primary"
                         style={{ padding: "0.25rem 0.6rem", fontSize: "0.85rem" }}
-                        onClick={() => navigate(`/event?id=${booking.eventId}`)}
+                        onClick={() => completeBooking(booking)}
                       >
                         Complete Booking
                       </button>

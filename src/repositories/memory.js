@@ -15,6 +15,20 @@ export function createMemoryRepository() {
   const waitlistOffers = new Map();
   let waitlistSequence = 0;
 
+  async function findEventByDetails({ title, city, venue, startsAt }) {
+    const key = (value) => String(value).trim().toLowerCase();
+    const found = [...events.values()].find((e) =>
+      key(e.title) === key(title) && key(e.city) === key(city) && key(e.venue) === key(venue) && e.startsAt === startsAt);
+    return found ? { ...found } : null;
+  }
+
+  async function declineWaitlistOffer(offerId) {
+    const offer = waitlistOffers.get(offerId);
+    if (!offer || offer.status !== "offered") return false;
+    offer.status = "expired";
+    return true;
+  }
+
   async function createEvent({ title, city, venue, startsAt, organizerId }) {
     const id = newId();
     const event = {
@@ -145,6 +159,9 @@ export function createMemoryRepository() {
       createdAt,
       cancelledAt: null,
       paymentInProgress: false,
+      paidCents: 0,
+      refundedCents: 0,
+      paidAt: null,
       expiresAt: new Date(Date.parse(createdAt) + 10 * 60 * 1000).toISOString(),
     };
     bookings.set(normalizedRef, booking);
@@ -192,14 +209,18 @@ export function createMemoryRepository() {
     return { ...booking };
   }
 
-  async function completePaymentAttempt(reference, succeeded) {
+  async function completePaymentAttempt(reference, succeeded, paidAt) {
     const booking = bookings.get(reference);
     if (!booking) notFound("Booking", reference);
     if (booking.status !== BookingState.PENDING || !booking.paymentInProgress) {
       throw new DomainError(ErrorCode.INVALID_TRANSITION, "No active payment attempt exists", { reference });
     }
     booking.paymentInProgress = false;
-    if (succeeded) booking.status = BookingState.PAID;
+    if (succeeded) {
+      booking.status = BookingState.PAID;
+      booking.paidCents = booking.totalCents;
+      booking.paidAt = paidAt;
+    }
     return { ...booking };
   }
 
@@ -215,7 +236,9 @@ export function createMemoryRepository() {
       throw new DomainError(ErrorCode.INVALID_STATE, "Booking inventory cannot be released safely", { reference, tierId: booking.tierId });
     }
     tier.sold -= booking.quantity;
-    Object.assign(booking, updates);
+    const { refundedCents = 0, ...rest } = updates;
+    Object.assign(booking, rest);
+    booking.refundedCents += refundedCents;
     return { ...booking };
   }
 
@@ -328,7 +351,7 @@ export function createMemoryRepository() {
       id: newId(), reference: normalizedRef, eventId: tier.eventId, tierId: tier.id,
       customerName, quantity: offer.quantity, totalCents: tier.priceCents * offer.quantity,
       status: BookingState.PENDING, userId: offer.userId, createdAt, cancelledAt: null,
-      paymentInProgress: false, expiresAt: new Date(now + 10 * 60 * 1000).toISOString(),
+      paymentInProgress: false, paidCents: 0, refundedCents: 0, paidAt: null, expiresAt: new Date(now + 10 * 60 * 1000).toISOString(),
     };
     offer.status = "accepted";
     offer.acceptedAt = createdAt;
@@ -382,6 +405,8 @@ export function createMemoryRepository() {
   }
 
   return Object.freeze({
+    findEventByDetails,
+    declineWaitlistOffer,
     createEvent,
     getEvent,
     updateEvent,

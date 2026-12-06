@@ -1,4 +1,5 @@
 import { DomainError, ErrorCode } from "../domain/errors.js";
+import { clock } from "../lib/clock.js";
 import { requireText, requireInteger } from "../domain/validation.js";
 import { parseRealDate } from "../domain/dates.js";
 import { filterEvents, sortEvents } from "../domain/eventSearch.js";
@@ -26,6 +27,21 @@ export function createEventService(repository) {
         startsAtIso = new Date(parseRealDate(startsAt, "startsAt")).toISOString();
       } catch {
         throw new DomainError(ErrorCode.VALIDATION, "startsAt: is not a valid date", { field: "startsAt" });
+      }
+
+      // Events cannot be created in the past.
+      if (new Date(startsAtIso).getTime() <= clock.now()) {
+        throw new DomainError(ErrorCode.VALIDATION, "startsAt: must be in the future", { field: "startsAt" });
+      }
+
+      // Two events with the same title, city, venue and start time are the same event.
+      const duplicate = await repository.findEventByDetails({ title: t, city: c, venue: v, startsAt: startsAtIso });
+      if (duplicate) {
+        throw new DomainError(
+          ErrorCode.CONFLICT,
+          "An event with the same title, city, venue and start time already exists",
+          { field: "title" },
+        );
       }
 
       return repository.createEvent({

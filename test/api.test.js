@@ -249,15 +249,17 @@ describe("Build 4 API", () => {
     });
 
     test("searches by title", async () => {
+      // Different dates from the city-search events above: same title, city,
+      // venue and start time would be a duplicate event.
       await seedPublishedEvent(json, "user-1", {
         title: "Jazz Lagos",
         city: "Lagos",
-        startsAt: "2027-08-01T19:00:00Z",
+        startsAt: "2027-11-01T19:00:00Z",
       });
       await seedPublishedEvent(json, "user-1", {
         title: "Tech Abuja",
         city: "Abuja",
-        startsAt: "2027-09-01T19:00:00Z",
+        startsAt: "2027-11-02T19:00:00Z",
       });
 
       const res = await json("/api/events?q=Jazz");

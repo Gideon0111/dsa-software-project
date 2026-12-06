@@ -114,7 +114,10 @@ export function registerApiRoutes(router, eventService, bookingService, waitlist
     let canCancel = true;
     let reason = null;
 
-    if (booking.status !== BookingState.PAID) {
+    if (booking.status === BookingState.PENDING) {
+      // An unpaid hold can always be released. No money moved, so no refund.
+      canCancel = true;
+    } else if (booking.status !== BookingState.PAID) {
       canCancel = false;
       if (booking.status === BookingState.CANCELLED || booking.status === BookingState.REFUNDED) {
         reason = "This booking has already been cancelled.";
@@ -190,9 +193,17 @@ export function registerApiRoutes(router, eventService, bookingService, waitlist
     return { status: 200, body: { offers } };
   });
 
-  router.post("/api/waitlist/offers/:offerId/accept", async ({ req, params }) => {
+  router.post("/api/waitlist/offers/:offerId/accept", async ({ req, params, body }) => {
     requireUser(req);
-    const result = await waitlistService.acceptOffer(params.offerId, req.user.id);
+    const result = await waitlistService.acceptOffer(params.offerId, req.user.id, {
+      customerName: body?.customerName,
+    });
     return { status: 200, body: { booking: result.booking, offer: result.offer } };
+  });
+
+  router.post("/api/waitlist/offers/:offerId/decline", async ({ req, params }) => {
+    requireUser(req);
+    const result = await waitlistService.declineOffer(params.offerId, req.user.id);
+    return { status: 200, body: result };
   });
 }

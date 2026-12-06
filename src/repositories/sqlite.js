@@ -65,6 +65,9 @@ function bookingRowToBooking(row) {
     cancelledAt: row.cancelled_at,
     expiresAt: computeExpiresAt(row.created_at),
     paymentInProgress: Boolean(row.payment_in_progress),
+    paidCents: row.paid_cents ?? 0,
+    refundedCents: row.refunded_cents ?? 0,
+    paidAt: row.paid_at ?? null,
   };
 }
 
@@ -163,18 +166,38 @@ export function createSqliteRepository(dbPath) {
     db.close();
   }
 
+  async function findEventByDetails({ title, city, venue, startsAt }) {
+    const row = db.prepare(
+      "SELECT * FROM events WHERE lower(trim(title)) = ? AND lower(trim(city)) = ? AND lower(trim(venue)) = ? AND starts_at = ? LIMIT 1"
+    ).get(
+      String(title).trim().toLowerCase(),
+      String(city).trim().toLowerCase(),
+      String(venue).trim().toLowerCase(),
+      startsAt,
+    );
+    return row ? eventRowToEvent(row) : null;
+  }
+
   async function createEvent({ title, city, venue, startsAt, organizerId }) {
     const id = newId();
-    stmtCreateEvent.run(
-      id,
-      title,
-      city,
-      venue,
-      startsAt,
-      EventStatus.DRAFT,
-      orNull(organizerId),
-      "[]"
-    );
+    try {
+      stmtCreateEvent.run(
+        id,
+        title,
+        city,
+        venue,
+        startsAt,
+        EventStatus.DRAFT,
+        orNull(organizerId),
+        "[]"
+      );
+    } catch (error) {
+      // The database's unique index is the final guard against concurrent duplicates.
+      if (/UNIQUE constraint failed/.test(error.message)) {
+        throw new DomainError(ErrorCode.CONFLICT, "An event with the same title, city, venue and start time already exists", { field: "title" });
+      }
+      throw error;
+    }
     return eventRowToEvent(stmtGetEvent.get(id));
   }
 
@@ -377,6 +400,12 @@ export function createSqliteRepository(dbPath) {
     return bookingRowToBooking(stmtGetBooking.get(reference));
   }
 
+  // Releases an offer that was held but not yet accepted. Only an "offered" offer can be released.
+  async function declineWaitlistOffer(offerId) {
+    const result = db.prepare("UPDATE waitlist_offers SET status = 'expired' WHERE id = ? AND status = 'offered'").run(offerId);
+    return result.changes === 1;
+  }
+
   async function claimBookingForPayment(reference, nowMs, holdMs) {
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -398,9 +427,9 @@ export function createSqliteRepository(dbPath) {
     }
   }
 
-  async function completePaymentAttempt(reference, succeeded) {
+  async function completePaymentAttempt(reference, succeeded, paidAt) {
     const result = succeeded
-      ? db.prepare("UPDATE bookings SET status = ?, payment_in_progress = 0 WHERE reference = ? AND status = ? AND payment_in_progress = 1").run(BookingState.PAID, reference, BookingState.PENDING)
+      ? db.prepare("UPDATE bookings SET status = ?, payment_in_progress = 0, paid_cents = total_cents, paid_at = ? WHERE reference = ? AND status = ? AND payment_in_progress = 1").run(BookingState.PAID, orNull(paidAt), reference, BookingState.PENDING)
       : db.prepare("UPDATE bookings SET payment_in_progress = 0 WHERE reference = ? AND status = ? AND payment_in_progress = 1").run(reference, BookingState.PENDING);
     if (result.changes !== 1) throw new DomainError(ErrorCode.INVALID_TRANSITION, "No active payment attempt exists", { reference });
     return bookingRowToBooking(stmtGetBooking.get(reference));
@@ -414,8 +443,8 @@ export function createSqliteRepository(dbPath) {
       if (row.status !== expectedStatus || Boolean(row.payment_in_progress)) {
         throw new DomainError(ErrorCode.INVALID_TRANSITION, `The booking is already ${row.status}`, { reference, from: row.status, to: updates.status });
       }
-      const changed = db.prepare("UPDATE bookings SET status = ?, cancelled_at = ? WHERE reference = ? AND status = ? AND payment_in_progress = 0")
-        .run(updates.status, orNull(updates.cancelledAt), reference, expectedStatus);
+      const changed = db.prepare("UPDATE bookings SET status = ?, cancelled_at = ?, refunded_cents = refunded_cents + ? WHERE reference = ? AND status = ? AND payment_in_progress = 0")
+        .run(updates.status, orNull(updates.cancelledAt), updates.refundedCents ?? 0, reference, expectedStatus);
       if (changed.changes !== 1) throw new DomainError(ErrorCode.INVALID_TRANSITION, "Booking state changed concurrently", { reference });
       const released = db.prepare("UPDATE ticket_tiers SET sold = sold - ? WHERE id = ? AND sold >= ?")
         .run(row.quantity, row.tier_id, row.quantity);
@@ -510,6 +539,9 @@ export function createSqliteRepository(dbPath) {
       cancelledAt: row.cancelled_at,
       expiresAt: computeExpiresAt(row.created_at),
       paymentInProgress: Boolean(row.payment_in_progress),
+    paidCents: row.paid_cents ?? 0,
+    refundedCents: row.refunded_cents ?? 0,
+    paidAt: row.paid_at ?? null,
       eventTitle: row.event_title,
       eventCity: row.event_city,
       eventVenue: row.event_venue,
@@ -714,6 +746,8 @@ export function createSqliteRepository(dbPath) {
     createBooking,
     getBooking,
     updateBooking,
+    findEventByDetails,
+    declineWaitlistOffer,
     claimBookingForPayment,
     completePaymentAttempt,
     transitionBookingAndReleaseSeats,

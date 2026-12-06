@@ -171,7 +171,7 @@ describe("Build 8 atomic repository integrity", () => {
     const firstOffer = await waitlistService.createOfferForNext(tier.id);
     assert.equal(firstOffer.offer.userId, "attendee-a");
     await assert.rejects(
-      waitlistService.acceptOffer(firstOffer.offer.id, "attacker"),
+      waitlistService.acceptOffer(firstOffer.offer.id, "attacker", { customerName: "Attacker" }),
       (error) => error.code === ErrorCode.NOT_FOUND,
     );
 
@@ -182,11 +182,11 @@ describe("Build 8 atomic repository integrity", () => {
     assert.equal(secondOffers.length, 1);
     assert.equal(secondOffers[0].userId, "attendee-b");
     await assert.rejects(
-      waitlistService.acceptOffer(firstOffer.offer.id, "attendee-a"),
+      waitlistService.acceptOffer(firstOffer.offer.id, "attendee-a", { customerName: "Attendee A" }),
       (error) => error.code === ErrorCode.OFFER_EXPIRED,
     );
 
-    const accepted = await waitlistService.acceptOffer(secondOffers[0].id, "attendee-b");
+    const accepted = await waitlistService.acceptOffer(secondOffers[0].id, "attendee-b", { customerName: "Attendee B" });
     assert.equal(accepted.offer.status, "accepted");
     assert.equal(accepted.booking.userId, "attendee-b");
     assert.equal((await repository.getTier(tier.id)).sold, 3);

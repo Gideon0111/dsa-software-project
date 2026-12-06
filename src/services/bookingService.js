@@ -29,6 +29,10 @@ export function createBookingService(repository, paymentGateway, { waitlistServi
         { eventId: event.id },
       );
     }
+    // Tickets cannot be bought once the event has started.
+    if (new Date(event.startsAt).getTime() <= clock.now()) {
+      throw new DomainError(ErrorCode.EVENT_STARTED, "This event has already started, so tickets can no longer be booked", { eventId: event.id });
+    }
     // Seats held by active waitlist offers are not available for purchase.
     const heldSeats = await repository.getActiveOfferSeats(tierId);
     const available = tier.capacity - tier.sold - heldSeats;
@@ -75,6 +79,13 @@ export function createBookingService(repository, paymentGateway, { waitlistServi
     const booking = await repository.getBooking(ref);
     assertOwnership(booking, userId);
 
+    // A payment taken after the event has started could never be used, so refuse it.
+    const payTier = await repository.getTier(booking.tierId);
+    const payEvent = await repository.getEvent(payTier.eventId);
+    if (new Date(payEvent.startsAt).getTime() <= clock.now()) {
+      throw new DomainError(ErrorCode.EVENT_STARTED, "This event has already started, so the booking can no longer be paid", { reference: ref });
+    }
+
     // The repository atomically claims the pending booking before the external
     // gateway call. Maintenance can expire only unclaimed pending bookings.
     await repository.claimBookingForPayment(ref, clock.now(), BOOKING_HOLD_MS);
@@ -91,7 +102,7 @@ export function createBookingService(repository, paymentGateway, { waitlistServi
           { reference: ref, declineCode: result.declineCode },
         );
       }
-      return await repository.completePaymentAttempt(ref, true);
+      return await repository.completePaymentAttempt(ref, true, new Date(clock.now()).toISOString());
     } catch (error) {
       // A failed/uncertain gateway call releases the claim. The stable gateway
       // idempotency key makes a retry safe if the provider already processed it.
@@ -137,7 +148,7 @@ export function createBookingService(repository, paymentGateway, { waitlistServi
     // Status transition and seat release are one repository transaction/CAS.
     const updated = await repository.transitionBookingAndReleaseSeats(
       ref,
-      { status: targetStatus, cancelledAt: new Date(clock.now()).toISOString() },
+      { status: targetStatus, cancelledAt: new Date(clock.now()).toISOString(), refundedCents: refundAmountCents },
       booking.status,
     );
     const updatedTier = await repository.getTier(booking.tierId);

@@ -7,12 +7,25 @@ import { requireText, requireInteger } from "../domain/validation.js";
 const OFFER_DURATION_MS = 10 * 60 * 1000;
 
 export function createWaitlistService(repository) {
+  // Tickets cannot be joined, offered or accepted once the event has started.
+  async function assertEventNotStarted(eventId) {
+    const event = await repository.getEvent(eventId);
+    if (new Date(event.startsAt).getTime() <= clock.now()) {
+      throw new DomainError(
+        ErrorCode.EVENT_STARTED,
+        "This event has already started, so tickets can no longer be booked",
+        { eventId },
+      );
+    }
+  }
+
   async function joinWaitlist({ tierId, userId, name, quantity }) {
     const validTierId = requireText(tierId, "tierId");
     const validName = requireText(name, "name");
     const validQuantity = requireInteger(quantity, "quantity", { min: 1, max: 10 });
     const validUserId = requireText(userId, "userId");
     const tier = await repository.getTier(validTierId);
+    await assertEventNotStarted(tier.eventId);
 
     // If seats are still available, the attendee should book directly instead.
     // Reject whenever any inventory is available, regardless of requested quantity.
@@ -50,7 +63,7 @@ export function createWaitlistService(repository) {
     return repository.listUserActiveOffers(userId, now);
   }
 
-  async function acceptOffer(offerId, userId) {
+  async function acceptOffer(offerId, userId, { customerName } = {}) {
     const offer = await repository.getWaitlistOffer(offerId);
     if (!offer) {
       throw new DomainError(ErrorCode.NOT_FOUND, `Waitlist offer not found: ${offerId}`, { offerId });
@@ -85,11 +98,17 @@ export function createWaitlistService(repository) {
       );
     }
 
+    const tier = await repository.getTier(offer.tierId);
+    await assertEventNotStarted(tier.eventId);
+
+    // The person accepting is the attendee: they must enter their own name.
+    // It is never copied from the waitlist entry or from another user.
+    const validName = requireText(customerName, "customerName");
     const reference = normalizeReference(newReference());
     const accepted = await repository.acceptWaitlistOfferAndCreateBooking({
       offerId,
       reference,
-      customerName: "Waitlist attendee",
+      customerName: validName,
       now,
     });
     if (!accepted) {
@@ -100,6 +119,24 @@ export function createWaitlistService(repository) {
       );
     }
     return accepted;
+  }
+
+  // The attendee gives up the held seat. The seat passes to the next person.
+  async function declineOffer(offerId, userId) {
+    const offer = await repository.getWaitlistOffer(offerId);
+    if (!offer || offer.userId !== userId) {
+      throw new DomainError(ErrorCode.NOT_FOUND, "Waitlist offer not found", { offerId });
+    }
+    // Conditional transition: only an offer still in "offered" can be declined.
+    const released = await repository.declineWaitlistOffer(offerId);
+    if (!released) {
+      throw new DomainError(ErrorCode.OFFER_EXPIRED, "This offer is no longer available", { offerId });
+    }
+    const nextOffer = await createOfferForNext(offer.tierId);
+    return {
+      declined: true,
+      nextOffer: nextOffer ? { offerId: nextOffer.offer.id, userId: nextOffer.offer.userId } : null,
+    };
   }
 
   async function createOfferForNext(tierId) {
@@ -139,6 +176,7 @@ export function createWaitlistService(repository) {
     joinWaitlist,
     getMyOffers,
     acceptOffer,
+    declineOffer,
     createOfferForNext,
     expireOffers,
   });
