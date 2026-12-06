@@ -73,7 +73,7 @@ describe("Build 7: Database Migration (PRAGMA user_version)", () => {
     assert.ok(eventsColsAfter.includes("organizer_id"), "organizer_id should exist after migration");
 
     const versionAfter = getSchemaVersion(db);
-    assert.equal(versionAfter, 1, "version should be 1 after migration");
+    assert.equal(versionAfter, 2, "version should be 2 after migration");
   });
 
   test("migration adds created_at to existing users table", (t) => {
@@ -98,7 +98,7 @@ describe("Build 7: Database Migration (PRAGMA user_version)", () => {
     assert.ok(usersColsAfter.includes("created_at"), "created_at should exist after migration");
 
     const versionAfter = getSchemaVersion(db);
-    assert.equal(versionAfter, 1, "version should be 1 after migration");
+    assert.equal(versionAfter, 2, "version should be 2 after migration");
   });
 
   test("migration is idempotent on already-migrated database", (t) => {
@@ -108,11 +108,11 @@ describe("Build 7: Database Migration (PRAGMA user_version)", () => {
     applyMigrations(db);
 
     const versionAfterFirst = getSchemaVersion(db);
-    assert.equal(versionAfterFirst, 1);
+    assert.equal(versionAfterFirst, 2);
 
     applyMigrations(db);
     const versionAfterSecond = getSchemaVersion(db);
-    assert.equal(versionAfterSecond, 1, "version should remain 1 on re-run");
+    assert.equal(versionAfterSecond, 2, "version should remain 2 on re-run");
 
     const eventsCols = db.prepare("PRAGMA table_info(events)").all().map((r) => r.name);
     assert.ok(eventsCols.includes("organizer_id"), "organizer_id should still exist");
@@ -125,7 +125,7 @@ describe("Build 7: Database Migration (PRAGMA user_version)", () => {
     applyMigrations(db);
 
     const version = getSchemaVersion(db);
-    assert.equal(version, 1, "fresh DB should have version 1 after migration");
+    assert.equal(version, 2, "fresh DB should have version 2 after migration");
 
     const eventsCols = db.prepare("PRAGMA table_info(events)").all().map((r) => r.name);
     assert.ok(eventsCols.includes("organizer_id"), "fresh DB should have organizer_id");

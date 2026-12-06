@@ -53,3 +53,34 @@ CREATE TABLE IF NOT EXISTS bookings (
 CREATE INDEX IF NOT EXISTS idx_bookings_reference ON bookings(reference);
 CREATE INDEX IF NOT EXISTS idx_bookings_tier ON bookings(tier_id);
 CREATE INDEX IF NOT EXISTS idx_tiers_event ON ticket_tiers(event_id);
+
+-- ── Waitlist entries ──
+-- A waitlist entry represents an attendee who wants tickets for a sold-out tier.
+-- (tier_id, user_id) is unique so an attendee cannot join the same tier twice.
+CREATE TABLE IF NOT EXISTS waitlist_entries (
+  id        TEXT PRIMARY KEY,
+  tier_id   TEXT NOT NULL REFERENCES ticket_tiers(id) ON DELETE CASCADE,
+  user_id   TEXT NOT NULL REFERENCES users(id),
+  name      TEXT NOT NULL,
+  quantity  INTEGER NOT NULL CHECK (quantity >= 1 AND quantity <= 10),
+  joined_at TEXT NOT NULL,
+  UNIQUE(tier_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_waitlist_entries_tier ON waitlist_entries(tier_id, joined_at);
+
+-- ── Waitlist offers ──
+-- When a seat frees up, it is offered to the first person on the waitlist.
+-- The offer holds the seats for a limited time; if it expires, the seat passes
+-- to the next person in line.
+CREATE TABLE IF NOT EXISTS waitlist_offers (
+  id          TEXT PRIMARY KEY,
+  tier_id     TEXT NOT NULL REFERENCES ticket_tiers(id) ON DELETE CASCADE,
+  user_id     TEXT NOT NULL REFERENCES users(id),
+  quantity    INTEGER NOT NULL CHECK (quantity >= 1),
+  status      TEXT NOT NULL CHECK (status IN ('offered', 'accepted', 'expired')),
+  offered_at  TEXT NOT NULL,
+  expires_at  TEXT NOT NULL,
+  accepted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_waitlist_offers_tier_status ON waitlist_offers(tier_id, status);
+CREATE INDEX IF NOT EXISTS idx_waitlist_offers_user ON waitlist_offers(user_id, status);

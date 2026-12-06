@@ -105,6 +105,11 @@ describe("domain code -> HTTP status table", () => {
       FORBIDDEN: 403,
       EMAIL_TAKEN: 409,
       INVALID_CREDENTIALS: 401,
+      EVENT_STARTED: 409,
+      NOT_SOLD_OUT: 409,
+      ALREADY_ON_WAITLIST: 409,
+      OFFER_EXPIRED: 409,
+      BOOKING_EXPIRED: 409,
     });
   });
 });

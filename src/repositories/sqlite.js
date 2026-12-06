@@ -124,6 +124,46 @@ export function createSqliteRepository(dbPath) {
     "SELECT * FROM users WHERE id = ?"
   );
 
+  // ── Waitlist entries ──
+  const stmtCreateWaitlistEntry = db.prepare(
+    "INSERT INTO waitlist_entries(id, tier_id, user_id, name, quantity, joined_at) VALUES (?, ?, ?, ?, ?, ?)"
+  );
+  const stmtGetWaitlistEntry = db.prepare(
+    "SELECT * FROM waitlist_entries WHERE id = ?"
+  );
+  const stmtGetWaitlistEntryByTierUser = db.prepare(
+    "SELECT * FROM waitlist_entries WHERE tier_id = ? AND user_id = ?"
+  );
+  const stmtListWaitlistEntries = db.prepare(
+    "SELECT * FROM waitlist_entries WHERE tier_id = ? ORDER BY joined_at ASC"
+  );
+  const stmtDeleteWaitlistEntry = db.prepare(
+    "DELETE FROM waitlist_entries WHERE id = ?"
+  );
+
+  // ── Waitlist offers ──
+  const stmtCreateWaitlistOffer = db.prepare(
+    "INSERT INTO waitlist_offers(id, tier_id, user_id, quantity, status, offered_at, expires_at, accepted_at) VALUES (?, ?, ?, ?, 'offered', ?, ?, NULL)"
+  );
+  const stmtGetWaitlistOffer = db.prepare(
+    "SELECT * FROM waitlist_offers WHERE id = ?"
+  );
+  const stmtGetActiveOffersForTier = db.prepare(
+    "SELECT COALESCE(SUM(quantity), 0) AS total FROM waitlist_offers WHERE tier_id = ? AND status = 'offered'"
+  );
+  const stmtListUserActiveOffers = db.prepare(
+    "SELECT * FROM waitlist_offers WHERE user_id = ? AND status = 'offered' AND expires_at > ? ORDER BY offered_at ASC"
+  );
+  const stmtListExpiredOffers = db.prepare(
+    "SELECT * FROM waitlist_offers WHERE status = 'offered' AND expires_at <= ? ORDER BY offered_at ASC"
+  );
+  const stmtAcceptWaitlistOffer = db.prepare(
+    "UPDATE waitlist_offers SET status = 'accepted', accepted_at = ? WHERE id = ? AND status = 'offered'"
+  );
+  const stmtExpireWaitlistOffer = db.prepare(
+    "UPDATE waitlist_offers SET status = 'expired' WHERE id = ? AND status = 'offered'"
+  );
+
   function close() {
     db.close();
   }
@@ -311,10 +351,20 @@ export function createSqliteRepository(dbPath) {
     return bookingRowToBooking(row);
   }
 
-  async function updateBooking(reference, updates) {
+  async function updateBooking(reference, updates, expectedStatus) {
     const row = stmtGetBooking.get(reference);
     if (!row) notFound("Booking", reference);
-  
+
+    // Compare-and-set: only transition if the current status matches the
+    // expected status. This guarantees atomic, race-free booking transitions.
+    if (expectedStatus !== undefined && row.status !== expectedStatus) {
+      throw new DomainError(
+        ErrorCode.INVALID_TRANSITION,
+        `The booking is already ${row.status}`,
+        { reference, from: row.status, to: updates.status },
+      );
+    }
+
     stmtUpdateBooking.run(orNull(updates.status), orNull(updates.cancelledAt), reference);
     return bookingRowToBooking(stmtGetBooking.get(reference));
   }
@@ -407,11 +457,157 @@ export function createSqliteRepository(dbPath) {
     }));
   }
 
-  async function peekWaitlist(tierId) {
+  // Atomically release seats: decrement sold by quantity, but never below zero.
+  // Returns the number of rows actually changed (0 if the tier didn't have enough
+  // sold seats, which means the release already happened or was never applied).
+  async function releaseSeats(tierId, quantity) {
+    const tierRow = stmtGetTier.get(tierId);
+    if (!tierRow) notFound("Ticket tier", tierId);
+    if (tierRow.sold < quantity) {
+      throw new DomainError(
+        ErrorCode.INVALID_STATE,
+        `Cannot release ${quantity} seats: tier "${tierId}" only has ${tierRow.sold} sold`,
+        { tierId, sold: tierRow.sold, requested: quantity },
+      );
+    }
+    const result = db.prepare(
+      "UPDATE ticket_tiers SET sold = sold - ? WHERE id = ? AND sold >= ?",
+    ).run(quantity, tierId, quantity);
+    return result.changes;
+  }
 
+  async function peekWaitlist(tierId) {
     const tier = stmtGetTier.get(tierId);
     if (!tier) notFound("Ticket tier", tierId);
-    return undefined;
+    const row = db.prepare("SELECT * FROM waitlist_entries WHERE tier_id = ? ORDER BY joined_at ASC LIMIT 1").get(tierId);
+    return row ? { id: row.id, tierId: row.tier_id, userId: row.user_id, name: row.name, quantity: row.quantity, joinedAt: row.joined_at } : undefined;
+  }
+
+  async function getWaitlistEntries(tierId) {
+    const tier = stmtGetTier.get(tierId);
+    if (!tier) notFound("Ticket tier", tierId);
+    const rows = stmtListWaitlistEntries.all(tierId);
+    return rows.map((row) => ({
+      id: row.id,
+      tierId: row.tier_id,
+      userId: row.user_id,
+      name: row.name,
+      quantity: row.quantity,
+      joinedAt: row.joined_at,
+    }));
+  }
+
+  async function createWaitlistEntry({ tierId, userId, name, quantity }) {
+    const tier = stmtGetTier.get(tierId);
+    if (!tier) notFound("Ticket tier", tierId);
+
+    const existing = stmtGetWaitlistEntryByTierUser.get(tierId, userId);
+    if (existing) {
+      throw new DomainError(
+        ErrorCode.ALREADY_ON_WAITLIST,
+        `You are already on the waitlist for \"${tier.name}\"`,
+        { tierId, userId },
+      );
+    }
+
+    const id = newId();
+    const joinedAt = new Date().toISOString();
+    stmtCreateWaitlistEntry.run(id, tierId, userId, name, quantity, joinedAt);
+    return { id, tierId, userId, name, quantity, joinedAt };
+  }
+
+  async function getActiveOfferSeats(tierId) {
+    const row = stmtGetActiveOffersForTier.get(tierId);
+    return Number(row?.total ?? 0);
+  }
+
+  async function createWaitlistOffer({ tierId, userId, quantity, expiresAt }) {
+    const tier = stmtGetTier.get(tierId);
+    if (!tier) notFound("Ticket tier", tierId);
+
+    const id = newId();
+    const offeredAt = new Date().toISOString();
+    stmtCreateWaitlistOffer.run(id, tierId, userId, quantity, offeredAt, expiresAt);
+    return {
+      id,
+      tierId,
+      userId,
+      quantity,
+      status: "offered",
+      offeredAt,
+      expiresAt,
+      acceptedAt: null,
+    };
+  }
+
+  async function getWaitlistOffer(offerId) {
+    const row = stmtGetWaitlistOffer.get(offerId);
+    if (!row) return null;
+    return {
+      id: row.id,
+      tierId: row.tier_id,
+      userId: row.user_id,
+      quantity: row.quantity,
+      status: row.status,
+      offeredAt: row.offered_at,
+      expiresAt: row.expires_at,
+      acceptedAt: row.accepted_at,
+    };
+  }
+
+  async function listUserActiveOffers(userId, nowMs) {
+    const rows = stmtListUserActiveOffers.all(userId, new Date(nowMs).toISOString());
+    return rows.map((row) => ({
+      id: row.id,
+      tierId: row.tier_id,
+      userId: row.user_id,
+      quantity: row.quantity,
+      status: row.status,
+      offeredAt: row.offered_at,
+      expiresAt: row.expires_at,
+      acceptedAt: row.accepted_at,
+    }));
+  }
+
+  async function listExpiredOffers(nowMs) {
+    const rows = stmtListExpiredOffers.all(new Date(nowMs).toISOString());
+    return rows.map((row) => ({
+      id: row.id,
+      tierId: row.tier_id,
+      userId: row.user_id,
+      quantity: row.quantity,
+      status: row.status,
+      offeredAt: row.offered_at,
+      expiresAt: row.expires_at,
+      acceptedAt: row.accepted_at,
+    }));
+  }
+
+  async function acceptWaitlistOffer(offerId) {
+    const row = stmtGetWaitlistOffer.get(offerId);
+    if (!row) return null;
+    if (row.status !== "offered") return row;
+
+    const acceptedAt = new Date().toISOString();
+    const result = stmtAcceptWaitlistOffer.run(acceptedAt, offerId);
+    if (result.changes === 0) return null;
+    return { ...row, status: "accepted", acceptedAt };
+  }
+
+  async function deleteWaitlistEntry(entryId) {
+    const row = db.prepare("SELECT * FROM waitlist_entries WHERE id = ?").get(entryId);
+    if (!row) return false;
+    stmtDeleteWaitlistEntry.run(entryId);
+    return true;
+  }
+
+  async function expireWaitlistOffer(offerId) {
+    const row = stmtGetWaitlistOffer.get(offerId);
+    if (!row) return null;
+    if (row.status !== "offered") return row;
+
+    stmtExpireWaitlistOffer.run(offerId);
+    return { ...row, status: "expired" };
   }
 
   return Object.freeze({
@@ -432,6 +628,17 @@ export function createSqliteRepository(dbPath) {
     getUserByEmail,
     getUserById,
     peekWaitlist,
+    getWaitlistEntries,
+    createWaitlistEntry,
+    getActiveOfferSeats,
+    createWaitlistOffer,
+    getWaitlistOffer,
+    listUserActiveOffers,
+    listExpiredOffers,
+    acceptWaitlistOffer,
+    expireWaitlistOffer,
+    deleteWaitlistEntry,
+    releaseSeats,
     close,
   });
 }

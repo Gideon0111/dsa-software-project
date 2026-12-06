@@ -4,8 +4,10 @@ import { createSqliteRepository } from "./repositories/sqlite.js";
 import { DEFAULT_DB_PATH } from "./db/connection.js";
 import { createEventService } from "./services/eventService.js";
 import { createBookingService } from "./services/bookingService.js";
+import { createWaitlistService } from "./services/waitlistService.js";
+import { createMaintenanceJob } from "./jobs/maintenance.js";
 import { createAuthService } from "./services/authService.js";
-import { charge } from "./lib/mockPaymentGateway.js";
+import { charge, refund } from "./lib/mockPaymentGateway.js";
 import { registerApiRoutes } from "./http/apiRoutes.js";
 import { registerAuthRoutes } from "./http/authRoutes.js";
 
@@ -28,15 +30,25 @@ if (!process.env.TOKEN_SECRET || process.env.TOKEN_SECRET.length < 16) {
 
 const repository = createSqliteRepository(process.env.TICKETING_DB_PATH || DEFAULT_DB_PATH);
 const eventService = createEventService(repository);
-const bookingService = createBookingService(repository, { charge });
+const bookingService = createBookingService(repository, { charge, refund });
 const authService = createAuthService(repository);
+const waitlistService = createWaitlistService(repository);
+
+const maintenanceJob = createMaintenanceJob({ repository, waitlistService });
+// Run maintenance every 60 seconds.
+const maintenanceInterval = setInterval(() => {
+  maintenanceJob.run().catch((error) => {
+    console.error("Maintenance job error:", error);
+  });
+}, 60 * 1000);
+maintenanceInterval.unref(); // don't keep the process alive
 
 const server = createApp({
   publicDir: config.publicDir,
   maxBodyBytes: config.maxBodyBytes,
   registerRoutes(router) {
     registerAuthRoutes(router, authService);
-    registerApiRoutes(router, eventService, bookingService);
+    registerApiRoutes(router, eventService, bookingService, waitlistService);
   },
 });
 
