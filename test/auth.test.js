@@ -176,7 +176,8 @@ describe("Build 7: Authentication", () => {
     });
 
     test("me returns safe profile without password hash", async () => {
-      const { user } = await authService.signup({
+      // Staff are provisioned by the event team, not by public sign-up.
+      const { user } = await authService.createManagedAccount({
         email: "dave@example.com",
         password: "secret1234",
         role: "staff",
@@ -333,7 +334,7 @@ describe("Build 7: Authentication", () => {
         body: {
           email: "ivan@example.com",
           password: "secret1234",
-          role: "staff",
+          role: "attendee",
         },
       });
       const token = signupRes.body.token;
@@ -342,7 +343,7 @@ describe("Build 7: Authentication", () => {
       });
       assert.equal(res.status, 200);
       assert.equal(res.body.user.email, "ivan@example.com");
-      assert.equal(res.body.user.role, "staff");
+      assert.equal(res.body.user.role, "attendee");
       assert.equal(res.body.user.passwordHash, undefined);
     });
   });

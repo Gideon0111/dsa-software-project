@@ -68,6 +68,7 @@ function bookingRowToBooking(row) {
     paidCents: row.paid_cents ?? 0,
     refundedCents: row.refunded_cents ?? 0,
     paidAt: row.paid_at ?? null,
+    checkedInAt: row.checked_in_at ?? null,
   };
 }
 
@@ -400,6 +401,14 @@ export function createSqliteRepository(dbPath) {
     return bookingRowToBooking(stmtGetBooking.get(reference));
   }
 
+  // Single conditional UPDATE: only a paid booking can move to checked_in, and
+  // only one caller can succeed. Returns true for the one admitted scan.
+  async function markBookingCheckedIn(reference, checkedInAt) {
+    const result = db.prepare("UPDATE bookings SET status = ?, checked_in_at = ? WHERE reference = ? AND status = ?")
+      .run(BookingState.CHECKED_IN, checkedInAt, reference, BookingState.PAID);
+    return result.changes === 1;
+  }
+
   // Releases an offer that was held but not yet accepted. Only an "offered" offer can be released.
   async function declineWaitlistOffer(offerId) {
     const result = db.prepare("UPDATE waitlist_offers SET status = 'expired' WHERE id = ? AND status = 'offered'").run(offerId);
@@ -542,6 +551,7 @@ export function createSqliteRepository(dbPath) {
     paidCents: row.paid_cents ?? 0,
     refundedCents: row.refunded_cents ?? 0,
     paidAt: row.paid_at ?? null,
+    checkedInAt: row.checked_in_at ?? null,
       eventTitle: row.event_title,
       eventCity: row.event_city,
       eventVenue: row.event_venue,
@@ -747,6 +757,7 @@ export function createSqliteRepository(dbPath) {
     getBooking,
     updateBooking,
     findEventByDetails,
+    markBookingCheckedIn,
     declineWaitlistOffer,
     claimBookingForPayment,
     completePaymentAttempt,

@@ -22,6 +22,16 @@ export function createMemoryRepository() {
     return found ? { ...found } : null;
   }
 
+  // Synchronous check-and-set: no await between the read and the write, so
+  // concurrent calls on the same booking cannot both succeed.
+  async function markBookingCheckedIn(reference, checkedInAt) {
+    const booking = bookings.get(reference);
+    if (!booking || booking.status !== BookingState.PAID) return false;
+    booking.status = BookingState.CHECKED_IN;
+    booking.checkedInAt = checkedInAt;
+    return true;
+  }
+
   async function declineWaitlistOffer(offerId) {
     const offer = waitlistOffers.get(offerId);
     if (!offer || offer.status !== "offered") return false;
@@ -161,7 +171,7 @@ export function createMemoryRepository() {
       paymentInProgress: false,
       paidCents: 0,
       refundedCents: 0,
-      paidAt: null,
+      paidAt: null, checkedInAt: null,
       expiresAt: new Date(Date.parse(createdAt) + 10 * 60 * 1000).toISOString(),
     };
     bookings.set(normalizedRef, booking);
@@ -351,7 +361,7 @@ export function createMemoryRepository() {
       id: newId(), reference: normalizedRef, eventId: tier.eventId, tierId: tier.id,
       customerName, quantity: offer.quantity, totalCents: tier.priceCents * offer.quantity,
       status: BookingState.PENDING, userId: offer.userId, createdAt, cancelledAt: null,
-      paymentInProgress: false, paidCents: 0, refundedCents: 0, paidAt: null, expiresAt: new Date(now + 10 * 60 * 1000).toISOString(),
+      paymentInProgress: false, paidCents: 0, refundedCents: 0, paidAt: null, checkedInAt: null, expiresAt: new Date(now + 10 * 60 * 1000).toISOString(),
     };
     offer.status = "accepted";
     offer.acceptedAt = createdAt;
@@ -406,6 +416,7 @@ export function createMemoryRepository() {
 
   return Object.freeze({
     findEventByDetails,
+    markBookingCheckedIn,
     declineWaitlistOffer,
     createEvent,
     getEvent,

@@ -73,7 +73,7 @@ describe("Build 7: Database Migration (PRAGMA user_version)", () => {
     assert.ok(eventsColsAfter.includes("organizer_id"), "organizer_id should exist after migration");
 
     const versionAfter = getSchemaVersion(db);
-    assert.equal(versionAfter, 5, "version should be 5 after migration");
+    assert.equal(versionAfter, 6, "version should be 6 after migration");
   });
 
   test("migration adds created_at to existing users table", (t) => {
@@ -98,7 +98,7 @@ describe("Build 7: Database Migration (PRAGMA user_version)", () => {
     assert.ok(usersColsAfter.includes("created_at"), "created_at should exist after migration");
 
     const versionAfter = getSchemaVersion(db);
-    assert.equal(versionAfter, 5, "version should be 5 after migration");
+    assert.equal(versionAfter, 6, "version should be 6 after migration");
   });
 
   test("migration is idempotent on already-migrated database", (t) => {
@@ -108,11 +108,11 @@ describe("Build 7: Database Migration (PRAGMA user_version)", () => {
     applyMigrations(db);
 
     const versionAfterFirst = getSchemaVersion(db);
-    assert.equal(versionAfterFirst, 5);
+    assert.equal(versionAfterFirst, 6);
 
     applyMigrations(db);
     const versionAfterSecond = getSchemaVersion(db);
-    assert.equal(versionAfterSecond, 5, "version should remain 5 on re-run");
+    assert.equal(versionAfterSecond, 6, "version should remain 6 on re-run");
 
     const eventsCols = db.prepare("PRAGMA table_info(events)").all().map((r) => r.name);
     assert.ok(eventsCols.includes("organizer_id"), "organizer_id should still exist");
@@ -125,7 +125,7 @@ describe("Build 7: Database Migration (PRAGMA user_version)", () => {
     applyMigrations(db);
 
     const version = getSchemaVersion(db);
-    assert.equal(version, 5, "fresh DB should have version 5 after migration");
+    assert.equal(version, 6, "fresh DB should have version 6 after migration");
 
     const eventsCols = db.prepare("PRAGMA table_info(events)").all().map((r) => r.name);
     assert.ok(eventsCols.includes("organizer_id"), "fresh DB should have organizer_id");
@@ -164,7 +164,7 @@ describe("Build 7: Database Migration (PRAGMA user_version)", () => {
     assert.equal(booking.status, "pending");
     assert.equal(booking.customer_name, "Attendee");
     assert.equal(booking.payment_in_progress, 0);
-    assert.equal(getSchemaVersion(db), 5);
+    assert.equal(getSchemaVersion(db), 6);
   });
 
   test("data is preserved through migration on existing database", (t) => {

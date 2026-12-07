@@ -4,6 +4,8 @@ import { signToken } from "../lib/token.js";
 import { requireText } from "../domain/validation.js";
 
 const VALID_ROLES = Object.freeze(["attendee", "organizer", "staff"]);
+// Roles a person may choose for themselves at sign-up. Staff are provisioned by the event team.
+const SELF_SERVICE_ROLES = Object.freeze(["attendee", "organizer"]);
 const MIN_PASSWORD_LENGTH = 8;
 
 // Simple email validation: must contain exactly one @ and a dot in the domain part.
@@ -66,10 +68,28 @@ export function createAuthService(repository) {
    * POST /api/auth/signup
    * Creates a new user account, hashes the password, and returns a signed token.
    */
+  // Public sign-up. Staff accounts are never created here: anyone could ask for one.
   async function signup({ email, password, role }) {
+    validateRole(role);
+    if (!SELF_SERVICE_ROLES.includes(role)) {
+      throw new DomainError(
+        ErrorCode.FORBIDDEN,
+        "Staff accounts are created by the event team. Sign up as an attendee or organizer."
+      );
+    }
+    const { user } = await createAccount({ email, password, role });
+    return { user, token: signToken({ userId: user.id, role: user.role }) };
+  }
+
+  // Admin provisioning, used only by scripts/create-staff.js. Not reachable over HTTP.
+  async function createManagedAccount({ email, password, role }) {
+    validateRole(role);
+    return createAccount({ email, password, role });
+  }
+
+  async function createAccount({ email, password, role }) {
     const normalizedEmail = validateEmail(email);
     validatePassword(password);
-    validateRole(role);
 
     const existing = await repository.getUserByEmail(normalizedEmail);
     if (existing) {
@@ -88,12 +108,7 @@ export function createAuthService(repository) {
       role,
     });
 
-    const token = signToken({ userId: user.id, role: user.role });
-
-    return {
-      user: safeUser(user),
-      token,
-    };
+    return { user: safeUser(user) };
   }
 
   /**
@@ -140,5 +155,5 @@ export function createAuthService(repository) {
     return safeUser(user);
   }
 
-  return Object.freeze({ signup, login, me });
+  return Object.freeze({ signup, createManagedAccount, login, me });
 }

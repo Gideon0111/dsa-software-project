@@ -8,4 +8,4 @@ data/
 coverage/
 client/dist/
 # Private AI agent documentation
-docs/AGENT_CONTEXT.md.env
+docs/AGENT_CONTEXT.md

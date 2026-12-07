@@ -1,3 +1,4 @@
+import TicketQr from "../components/TicketQr.jsx";
 import { useState, useEffect } from "react";
 import {
   listBookings,
@@ -208,6 +209,7 @@ export default function TicketsPage({ navigate }) {
                       </button>
                     </>
                   )}
+                  {!isPending && booking.status === "paid" && <TicketQr reference={booking.reference} />}
                   {!isPending && booking.status === "paid" && (
                     <button
                       type="button"

@@ -178,6 +178,22 @@ export function applyMigrations(db) {
     }
     }
   }
+
+  // Migration 6: check-in time. A ticket moves paid -> checked_in exactly once.
+  if (getSchemaVersion(db) < 6) {
+    const bookingCols = db.prepare("PRAGMA table_info(bookings)").all().map((row) => row.name);
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!bookingCols.includes("checked_in_at")) {
+        db.exec("ALTER TABLE bookings ADD COLUMN checked_in_at TEXT");
+      }
+      setSchemaVersion(db, 6);
+      db.exec("COMMIT");
+    } catch (error) {
+      try { db.exec("ROLLBACK"); } catch {}
+      throw error;
+    }
+  }
 }
 //Open the default database and apply the schema. Convenience entry point used by the repository and the seed script.
 export function createConnection(dbPath) {

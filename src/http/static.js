@@ -1,3 +1,4 @@
+import { SECURITY_HEADERS } from "./securityHeaders.js";
 import { createReadStream } from "node:fs";
 
 import { realpath, stat } from "node:fs/promises";
@@ -73,7 +74,7 @@ export function createStaticServer(publicDir) {
     const headers = {
       "Content-Type": MIME[ext] ?? "application/octet-stream",
       "Content-Length": String(info.size),
-      "X-Content-Type-Options": "nosniff",
+      ...SECURITY_HEADERS,
     };
     // Cache immutable assets (JS, CSS, images, fonts) aggressively.
     // HTML is not cached so client-side routing always gets a fresh shell.

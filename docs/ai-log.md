@@ -462,3 +462,49 @@ The first post-Build-8 audit found that several earlier comments overstated the 
 **Verification:** `npm test` — 332 passed, 0 failed, 66 suites. The frontend production build could not be verified in this environment because `npm ci --prefix client` timed out and Vite was unavailable (`vite: not found`). The local project should run `npm ci --prefix client` followed by `npm run client:build` when network/package installation is available.
 
 **Remaining production consideration:** the mock gateway's idempotency map is process-local. A real gateway must support durable provider-side idempotency and reconciliation of interrupted payment attempts. A payment claim may remain set after an abrupt process termination; it must not be cleared blindly because the provider may already have charged the attendee.
+
+## Build 9: QR check-in, CI, security, demo-ready
+
+### AI-B9-01: Signed ticket tokens (ticketToken.js)
+- **What was implemented:** `src/lib/ticketToken.js` signs and verifies a ticket token with HMAC-SHA256 (`node:crypto`) and constant-time `timingSafeEqual` comparison. The payload holds only `{ r: booking reference, i: issued-at ISO time }` — never a name or an email. A separate `TICKET_SECRET` env var is used (distinct from `TOKEN_SECRET`), resolved via `resolveTicketSecret()`, which fails fast if missing or under 16 characters. No default value in production code.
+- **What was right:** Matches the Build 9 AI prompt exactly: signed token, constant-time comparison, no personal data in the payload, separate secret from login tokens.
+- **Proof:** `test/ticketToken.test.js` (verify round trip; payload keys only `[r, i]`; forged reference rejected; made-up signature rejected; wrong secret rejected; malformed input rejected; strong secret required; env resolution fails fast).
+- **Files:** `src/lib/ticketToken.js`, `test/ticketToken.test.js`.
+
+### AI-B9-02: QR code for every paid booking
+- **What was implemented:** `client/src/components/TicketQr.jsx` renders a paid booking's QR code using the vendored `client/src/vendor/qrcode-generator.js` (treated as a black box). The code holds only the signed token. `client/src/pages/TicketsPage.jsx` shows `TicketQr` for paid bookings.
+- **What was right:** Vendored encoder used unchanged; payload carries no personal data.
+- **Proof:** `test/qrRoundTrip.test.js` draws the QR as pixels, decodes it with `jsQR`, and verifies the token.
+- **Files:** `client/src/components/TicketQr.jsx`, `client/src/pages/TicketsPage.jsx`, `client/src/vendor/qrcode-generator.js`, `test/qrRoundTrip.test.js`.
+
+### AI-B9-03: Check-in service and door endpoint
+- **What was implemented:** `src/services/checkinService.js` with `issueTicketToken` (owner only, paid or checked-in status) and `checkIn` (staff only). `POST /api/checkin` registered in `src/http/apiRoutes.js`, guarded by `requireRole("staff")` and rate-limited via `checkinLimiter`. Frontend: `client/src/components/CheckInPanel.jsx` (paste or camera via `QrScanner`) on `client/src/pages/StaffPage.jsx`.
+- **Validation rules enforced:** edited/made-up code -> `INVALID_TICKET`; cancelled/refunded/unpaid -> `TICKET_NOT_VALID`; wrong event -> `WRONG_EVENT`; already scanned -> `DUPLICATE_SCAN` showing the first-scan time; attendee -> `FORBIDDEN`.
+- **Atomicity:** Admission uses a single conditional `UPDATE bookings SET status='checked_in', checked_in_at=? WHERE reference=? AND status='paid'` (SQLite in `markBookingCheckedIn`; equivalent in the memory repo). Two simultaneous scans -> exactly one admitted. The service reads the booking first to validate (event match, status), but the state-changing mutation is the single atomic conditional UPDATE — not a read-then-write.
+- **What was corrected:** Confirmed the admission decision rests on the atomic conditional UPDATE (`WHERE status = 'paid'`), so two staff scanning at the same moment cannot both be admitted.
+- **Proof:** `test/checkin.test.js` (admit and record time; duplicate shows first-scan time; forged token; wrong secret; wrong event; cancelled; never-paid; nonexistent; attendee FORBIDDEN; missing event validation; simultaneous scans exactly-one-admitted). `test/checkin.sqlite.test.js` (simultaneous scans on real SQLite: exactly one admitted, DB records one check-in). `test/checkin.summary.test.js` (staff-only summary; no names or codes leaked).
+- **Files:** `src/services/checkinService.js`, `src/http/apiRoutes.js`, `src/repositories/sqlite.js` (`markBookingCheckedIn`), `src/repositories/memory.js`, `src/server.js` (wires `checkinService` + `checkinLimiter`), `client/src/components/CheckInPanel.jsx`, `client/src/pages/StaffPage.jsx`, `client/src/components/QrScanner.jsx`, `client/src/utils/scanGate.js`, plus tests.
+
+### AI-B9-04: Security headers and rate limiting
+- **What was implemented:** `src/http/securityHeaders.js` (`Content-Security-Policy` with `script-src 'self'` — no `unsafe-inline`/`*`, plus `frame-ancestors 'none'`, `object-src 'none'`; `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`) applied to every response in `src/http/app.js`. `src/lib/rateLimit.js` fixed-window limiter keyed by socket `remoteAddress` (never a client-supplied header). Wired in `src/server.js`: login 10 per IP per 15 min; check-in 120 per IP per minute.
+- **Proof:** `test/securityHeaders.test.js` (headers present; CSP forbids inline/remote sources). `test/rateLimit.test.js` (window behavior, key independence, socket-address key). `test/rateLimit.http.test.js` (HTTP 429 on login and check-in).
+- **Files:** `src/http/securityHeaders.js`, `src/http/app.js`, `src/lib/rateLimit.js`, `src/server.js`, plus tests.
+
+### AI-B9-05: CI workflow
+- **What was implemented:** `.github/workflows/ci.yml` runs `npm test` on every push and pull request with Node 22 and throwaway `TOKEN_SECRET`/`TICKET_SECRET`. A frontend production build job (`npm ci --prefix client` + `npm run client:build`) also runs.
+- **What was wrong:** The workflow file exists with correct content but is **not committed/tracked** in Git (`.github/` is untracked), so it will not run on GitHub until committed and pushed.
+- **Files:** `.github/workflows/ci.yml` (untracked).
+
+### AI-B9-06: Security checklist and secrets file
+- **What was implemented:** `docs/security-checklist.md` documents what the app protects and how (secrets, tickets/check-in, logins/abuse, browser protections, known limits, pre-demo checklist).
+- **What was wrong:** `.env.example` was empty in the working tree and the last committed version listed only `TOKEN_SECRET` (missing `TICKET_SECRET`). Rewrote `.env.example` to document both `TOKEN_SECRET` and `TICKET_SECRET` as placeholders with no real values.
+- **Files:** `docs/security-checklist.md`, `.env.example`.
+
+### AI-B9-07: Tests
+- **What was implemented:** Forged token, duplicate scan, cancelled booking's code, wrong role (attendee -> `FORBIDDEN`), and two simultaneous scans — all present and passing.
+- **Proof:** `npm test` -> **403 passed, 0 failed, exit code 0** (86 suites).
+
+### AI-B9-08: Seeded data for pagination, mergesort and filter testing
+- **What was added:** 200 seeded data records added to `scripts/seed.js` (seeded via `npm run seed` into the SQLite database) specifically to exercise pagination, mergesort (server-side sorting), and filtering behavior on the events listing.
+- **Purpose:** Provide a large enough dataset so that paginated `GET /api/events`, sort (mergesort), and city/price/title filters can be tested with realistic volume rather than only the handful of demo events.
+- **Files:** `scripts/seed.js`.

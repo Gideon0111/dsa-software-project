@@ -1,3 +1,4 @@
+import CheckInPanel from "../components/CheckInPanel.jsx";
 import { useState, useEffect } from "react";
 import { listAllBookings } from "../services/api.js";
 import { formatCurrency } from "../utils/formatCurrency.js";
@@ -15,6 +16,7 @@ export default function StaffPage({ navigate }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [tick, setTick] = useState(0);
+  const [tab, setTab] = useState("dashboard");
 
   useEffect(() => {
     loadBookings();
@@ -92,6 +94,25 @@ export default function StaffPage({ navigate }) {
         <h2>Staff Dashboard</h2>
         <p>Welcome, {user?.name || user?.email} ({user?.role})</p>
       </header>
+
+      <nav role="tablist" style={{ display: "flex", gap: "0.5rem", margin: "0.75rem 0" }}>
+        {[["dashboard", "Dashboard"], ["checkin", "Check-in"]].map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
+            className={tab === key ? "primary" : "secondary"}
+            onClick={() => setTab(key)}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+      {tab === "checkin" ? (
+        <CheckInPanel />
+      ) : (
+      <>
 
       {/* Statistics cards */}
       <section className="staff-stats">
@@ -179,6 +200,8 @@ export default function StaffPage({ navigate }) {
           </tbody>
         </table>
       </section>
+        </>
+        )}
     </div>
   );
 }
