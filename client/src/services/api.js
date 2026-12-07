@@ -112,6 +112,8 @@ export function listEvents(criteria = {}) {
   if (criteria.sortBy) qs.set("sortBy", criteria.sortBy);
   if (criteria.onlyAvailable) qs.set("onlyAvailable", "true");
   if (criteria.mine) qs.set("mine", "true");
+  if (criteria.page != null) qs.set("page", String(criteria.page));
+  if (criteria.pageSize != null) qs.set("pageSize", String(criteria.pageSize));
   return request(`/api/events?${qs}`);
 }
 
@@ -249,6 +251,18 @@ export function joinWaitlist(tierId, name, quantity) {
 }
 
 /** GET /api/waitlist/offers — get active waitlist offers for the authenticated user. */
+export function getTicketToken(reference) {
+  return request(`/api/bookings/${encodeURIComponent(reference)}/ticket`);
+}
+
+export function getCheckinSummary(eventId) {
+  return request(`/api/checkin/summary?eventId=${encodeURIComponent(eventId)}`);
+}
+
+export function checkInTicket(token, eventId) {
+  return request("/api/checkin", { method: "POST", body: { token, eventId } });
+}
+
 export function listMyWaitlistOffers() {
   return request("/api/waitlist/offers");
 }

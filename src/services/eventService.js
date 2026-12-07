@@ -3,6 +3,7 @@ import { clock } from "../lib/clock.js";
 import { requireText, requireInteger } from "../domain/validation.js";
 import { parseRealDate } from "../domain/dates.js";
 import { filterEvents, sortEvents } from "../domain/eventSearch.js";
+import { paginate } from "../domain/pagination.js";
 import { EventStatus } from "../domain/inventory.js";
 
 function assertOwnsEvent(event, organizerId, action) {
@@ -136,6 +137,19 @@ export function createEventService(repository) {
       });
       const filtered = filterEvents(summaries, criteria);
       return sortEvents(filtered, sortBy);
+    },
+
+    // Same search, but returns one page plus the numbers a pager needs. `cities` lists every
+    // city that has a match for the OTHER filters, so a city dropdown covers all pages.
+    async searchEventsPage(criteria = {}, sortBy = "date", pageParams = {}) {
+      const summaries = await repository.listEvents({
+        publishedOnly: criteria.publishedOnly ?? true,
+        organizerId: criteria.organizerId,
+      });
+      const sorted = sortEvents(filterEvents(summaries, criteria), sortBy);
+      const { items, ...pagination } = paginate(sorted, pageParams);
+      const cities = [...new Set(filterEvents(summaries, { ...criteria, city: undefined }).map((e) => e.city))].sort();
+      return { events: items, pagination, cities };
     },
   };
 }

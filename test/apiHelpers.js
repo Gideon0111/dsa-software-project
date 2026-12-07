@@ -1,3 +1,4 @@
+import { createCheckinService } from "../src/services/checkinService.js";
 import http from "node:http";
 import { createApp } from "../src/http/app.js";
 import { createMemoryRepository } from "../src/repositories/memory.js";
@@ -76,19 +77,22 @@ export function makeRequest(port) {
   return { request, json };
 }
 
+export const TEST_TICKET_SECRET = "test-ticket-secret-0123456789";
+
 export async function startTestServer() {
   const repository = createMemoryRepository();
   const eventService = createEventService(repository);
   const waitlistService = createWaitlistService(repository);
   const bookingService = createBookingService(repository, { charge, refund }, { waitlistService });
   const authService = createAuthService(repository);
+const checkinService = createCheckinService(repository, { secret: TEST_TICKET_SECRET });
 
   const app = createApp({
     publicDir: "/tmp",
     maxBodyBytes: 1000,
     registerRoutes(router) {
       registerAuthRoutes(router, authService);
-      registerApiRoutes(router, eventService, bookingService, waitlistService);
+      registerApiRoutes(router, eventService, bookingService, waitlistService, { checkinService });
     },
   });
 

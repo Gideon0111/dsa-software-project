@@ -1,3 +1,4 @@
+import { clientKey } from "../lib/rateLimit.js";
 import { requireUser, requireRole } from "./guards.js";
 import { clock } from "../lib/clock.js";
 import { calculateRefundDetails } from "../domain/refundPolicy.js";
@@ -6,7 +7,7 @@ import { BookingState } from "../domain/bookingStateMachine.js";
 
 //Register authentication routes on the router.
 //Auth routes (signup, login, me) are registered separately via registerAuthRoutes().
-export function registerApiRoutes(router, eventService, bookingService, waitlistService) {
+export function registerApiRoutes(router, eventService, bookingService, waitlistService, { checkinService, checkinLimiter } = {}) {
   // ── Events ──
   router.post("/api/events", async ({ req, body }) => {
     requireUser(req);
@@ -55,6 +56,14 @@ export function registerApiRoutes(router, eventService, bookingService, waitlist
 
       criteria.organizerId = req.user.id;
       criteria.publishedOnly = false;
+    }
+
+    // Paging is opt-in (?page=2&pageSize=12), so callers that do not ask for it still get the full list.
+    if (query.has("page") || query.has("pageSize")) {
+      const pageParams = {};
+      if (query.has("page")) pageParams.page = Number(query.get("page"));
+      if (query.has("pageSize")) pageParams.pageSize = Number(query.get("pageSize"));
+      return { status: 200, body: await eventService.searchEventsPage(criteria, sortBy, pageParams) };
     }
 
     const events = await eventService.searchEvents(criteria, sortBy);
@@ -206,4 +215,32 @@ export function registerApiRoutes(router, eventService, bookingService, waitlist
     const result = await waitlistService.declineOffer(params.offerId, req.user.id);
     return { status: 200, body: result };
   });
+
+  if (checkinService) {
+    // Ticket QR code for the booking's owner. Only paid or checked-in tickets have one.
+    router.get("/api/bookings/:reference/ticket", async ({ req, params }) => {
+      requireUser(req);
+      const result = await checkinService.issueTicketToken(params.reference, req.user.id);
+      return { status: 200, body: result };
+    });
+
+    // Per-event counts for the check-in tab. Staff only.
+    router.get("/api/checkin/summary", async ({ req, query }) => {
+      requireUser(req);
+      requireRole("staff")(req);
+      const result = await checkinService.eventSummary(query.get("eventId"));
+      return { status: 200, body: result };
+    });
+
+    // Door check-in. Staff only; rate limited per address.
+    router.post("/api/checkin", async ({ req, body }) => {
+      requireUser(req);
+      requireRole("staff")(req);
+      if (checkinLimiter && !checkinLimiter.hit(clientKey(req))) {
+        throw new DomainError(ErrorCode.RATE_LIMITED, "Too many check-in attempts. Wait a moment and try again.");
+      }
+      const result = await checkinService.checkIn({ token: body?.token, eventId: body?.eventId });
+      return { status: 200, body: result };
+    });
+  }
 }

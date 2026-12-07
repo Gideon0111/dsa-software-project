@@ -50,7 +50,8 @@ CREATE TABLE IF NOT EXISTS bookings (
   payment_in_progress INTEGER NOT NULL DEFAULT 0 CHECK (payment_in_progress IN (0, 1)),
   paid_cents   INTEGER NOT NULL DEFAULT 0 CHECK (paid_cents >= 0),
   refunded_cents INTEGER NOT NULL DEFAULT 0 CHECK (refunded_cents >= 0),
-  paid_at      TEXT
+  paid_at      TEXT,
+  checked_in_at TEXT
 );
 
 -- Helpful read index for the booking look-up flow used by services.

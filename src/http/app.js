@@ -1,3 +1,4 @@
+import { SECURITY_HEADERS } from "./securityHeaders.js";
 import http from "node:http";
 
 import { createRouter } from "./router.js";
@@ -57,7 +58,7 @@ function readJsonBody(req, limit) {
 
 function sendJson(res, status, body, { headers = {}, headOnly = false } = {}) {
   const payload = body === undefined ? "" : JSON.stringify(body);
-  const base = { "X-Content-Type-Options": "nosniff", "Content-Length": Buffer.byteLength(payload) };
+  const base = { ...SECURITY_HEADERS, "Content-Length": Buffer.byteLength(payload) };
   if (body !== undefined) base["Content-Type"] = "application/json; charset=utf-8";
   res.writeHead(status, { ...base, ...headers });
   res.end(headOnly ? undefined : payload);
@@ -117,7 +118,7 @@ export function createApp({
     if (!publicDirExists) {
       res.writeHead(503, {
         "Content-Type": "application/json; charset=utf-8",
-        "X-Content-Type-Options": "nosniff",
+        ...SECURITY_HEADERS,
       });
       res.end(
         JSON.stringify({

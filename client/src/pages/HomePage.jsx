@@ -7,6 +7,8 @@ import ErrorMessage from "../components/ErrorMessage.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 
 
+const PAGE_SIZE = 12;
+
 export default function HomePage({ navigate }) {
   const { user } = useAuth();
   const canBook = user?.role === "attendee";
@@ -14,6 +16,7 @@ export default function HomePage({ navigate }) {
   const [cities, setCities] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [pagination, setPagination] = useState({ page: 1, totalPages: 1, total: 0 });
 
   const [criteria, setCriteria] = useState({
     q: "",
@@ -21,6 +24,7 @@ export default function HomePage({ navigate }) {
     maxPriceCents: null,
     sortBy: "date",
     onlyAvailable: false,
+    page: 1,
   });
 
   useEffect(() => {
@@ -37,13 +41,14 @@ export default function HomePage({ navigate }) {
         maxPriceCents: criteria.maxPriceCents,
         sortBy: criteria.sortBy,
         onlyAvailable: criteria.onlyAvailable,
+        page: criteria.page,
+        pageSize: PAGE_SIZE,
       });
-      const fetched = response.events || [];
-      setEvents(fetched);
+      setEvents(response.events || []);
+      setPagination(response.pagination || { page: 1, totalPages: 1, total: (response.events || []).length });
 
-      // Build the city dropdown from the fetched events.
-      const citySet = new Set(fetched.map((e) => e.city));
-      setCities(["", ...Array.from(citySet).sort()]);
+      // The server lists every city that matches the other filters, so the dropdown covers all pages.
+      setCities(["", ...(response.cities || [])]);
     } catch (err) {
       setError(err.message || "Unable to load events. Try again later.");
     } finally {
@@ -51,8 +56,14 @@ export default function HomePage({ navigate }) {
     }
   }
 
+  // Changing a filter or the sort order goes back to page 1.
   function handleChange(field, value) {
-    setCriteria((prev) => ({ ...prev, [field]: value }));
+    setCriteria((prev) => ({ ...prev, [field]: value, page: 1 }));
+  }
+
+  function goToPage(page) {
+    setCriteria((prev) => ({ ...prev, page }));
+    window.scrollTo({ top: 0 });
   }
 
   return (
@@ -142,6 +153,24 @@ export default function HomePage({ navigate }) {
           onSelect={(id) => navigate(`/event?id=${encodeURIComponent(id)}`)}
           canBook={canBook}
         />
+      )}
+
+      {!loading && pagination.total > 0 && (
+        <nav className="pagination" aria-label="Event pages">
+          <button type="button" disabled={pagination.page <= 1} onClick={() => goToPage(pagination.page - 1)}>
+            Previous
+          </button>
+          <span>
+            Page {pagination.page} of {pagination.totalPages} ({pagination.total} events)
+          </span>
+          <button
+            type="button"
+            disabled={pagination.page >= pagination.totalPages}
+            onClick={() => goToPage(pagination.page + 1)}
+          >
+            Next
+          </button>
+        </nav>
       )}
     </div>
   );

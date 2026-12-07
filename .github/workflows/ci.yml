@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Unit and integration tests
+    runs-on: ubuntu-latest
+    env:
+      # Throwaway values for CI only. They are not secrets and protect nothing.
+      TOKEN_SECRET: ci-only-token-secret-0123456789
+      TICKET_SECRET: ci-only-ticket-secret-0123456789
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run npm test
+        run: npm test
+
+  client:
+    name: Frontend production build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install and build client
+        run: |
+          npm ci --prefix client
+          npm run client:build

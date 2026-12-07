@@ -15,6 +15,11 @@ export const ErrorCode = Object.freeze({
   ALREADY_ON_WAITLIST: "ALREADY_ON_WAITLIST", // the user is already on this tier's waitlist
   OFFER_EXPIRED: "OFFER_EXPIRED", // the waitlist offer has expired and cannot be accepted
   BOOKING_EXPIRED: "BOOKING_EXPIRED", // the unpaid booking's hold has expired; payment rejected
+  INVALID_TICKET: "INVALID_TICKET", // the QR code is forged, edited or malformed
+  WRONG_EVENT: "WRONG_EVENT", // a valid ticket for a different event
+  TICKET_NOT_VALID: "TICKET_NOT_VALID", // valid code, but the booking is unpaid, cancelled or refunded
+  DUPLICATE_SCAN: "DUPLICATE_SCAN", // the ticket was already checked in
+  RATE_LIMITED: "RATE_LIMITED", // too many attempts from this address
 });
 
 export class DomainError extends Error {

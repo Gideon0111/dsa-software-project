@@ -92,7 +92,6 @@ export default function LoginPage({ navigate }) {
                 >
                   <option value="attendee">Attendee</option>
                   <option value="organizer">Organizer</option>
-                  <option value="staff">Staff</option>
                 </select>
               </div>
             </>

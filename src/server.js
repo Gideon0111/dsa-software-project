@@ -1,3 +1,6 @@
+import { createCheckinService } from "./services/checkinService.js";
+import { resolveTicketSecret } from "./lib/ticketToken.js";
+import { createRateLimiter } from "./lib/rateLimit.js";
 import { loadConfig } from "./config.js";
 import { createApp } from "./http/app.js";
 import { createSqliteRepository } from "./repositories/sqlite.js";
@@ -43,12 +46,17 @@ const maintenanceInterval = setInterval(() => {
 }, 60 * 1000);
 maintenanceInterval.unref(); // don't keep the process alive
 
+// Build 9 wiring. Startup fails if TICKET_SECRET is missing or too short.
+const checkinService = createCheckinService(repository, { secret: resolveTicketSecret(process.env) });
+const loginLimiter = createRateLimiter({ max: 10, windowMs: 15 * 60 * 1000 });
+const checkinLimiter = createRateLimiter({ max: 120, windowMs: 60 * 1000 });
+
 const server = createApp({
   publicDir: config.publicDir,
   maxBodyBytes: config.maxBodyBytes,
   registerRoutes(router) {
-    registerAuthRoutes(router, authService);
-    registerApiRoutes(router, eventService, bookingService, waitlistService);
+    registerAuthRoutes(router, authService, { loginLimiter });
+    registerApiRoutes(router, eventService, bookingService, waitlistService, { checkinService, checkinLimiter });
   },
 });
 
