@@ -504,4 +504,7 @@ The first post-Build-8 audit found that several earlier comments overstated the 
 - **What was implemented:** Forged token, duplicate scan, cancelled booking's code, wrong role (attendee -> `FORBIDDEN`), and two simultaneous scans — all present and passing.
 - **Proof:** `npm test` -> **403 passed, 0 failed, exit code 0** (86 suites).
 
-
+### AI-B9-08: Seeded data for pagination, mergesort and filter testing
+- **What was added:** 200 seeded data records added to `scripts/seed.js` (seeded via `npm run seed` into the SQLite database) specifically to exercise pagination, mergesort (server-side sorting), and filtering behavior on the events listing.
+- **Purpose:** Provide a large enough dataset so that paginated `GET /api/events`, sort (mergesort), and city/price/title filters can be tested with realistic volume rather than only the handful of demo events.
+- **Files:** `scripts/seed.js`.
